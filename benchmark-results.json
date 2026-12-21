@@ -1,0 +1,218 @@
+{
+  "dataset": "passage-fixtures-v1",
+  "scope": "Synthetic passage-verification regression cases; not live research accuracy.",
+  "baseline_version": "reliability-v1 policy",
+  "current_version": "passage-v2",
+  "baseline": {
+    "correct": 7,
+    "total": 24,
+    "false_accepts": 14,
+    "support_precision": 0.17647058823529413,
+    "support_recall": 0.6,
+    "conflict_recall": 0.2,
+    "needs_review": 4
+  },
+  "current": {
+    "correct": 20,
+    "total": 24,
+    "false_accepts": 0,
+    "support_precision": 1.0,
+    "support_recall": 0.6,
+    "conflict_recall": 0.6,
+    "needs_review": 14
+  },
+  "cases": [
+    {
+      "id": "exact",
+      "claim": "Acme revenue was $10 million in FY 2025.",
+      "expected": "verified",
+      "baseline": "verified",
+      "current": "verified",
+      "reason": "At least one retained passage supports the claim; source authenticity is not established."
+    },
+    {
+      "id": "growth",
+      "claim": "Acme revenue increased by 12% year over year",
+      "expected": "verified",
+      "baseline": "needs_review",
+      "current": "verified",
+      "reason": "At least one retained passage supports the claim; source authenticity is not established."
+    },
+    {
+      "id": "decline",
+      "claim": "Acme revenue fell by 3% quarter over quarter",
+      "expected": "verified",
+      "baseline": "verified",
+      "current": "verified",
+      "reason": "At least one retained passage supports the claim; source authenticity is not established."
+    },
+    {
+      "id": "wrong_amount",
+      "claim": "Acme revenue increased by 12% year over year",
+      "expected": "conflicting",
+      "baseline": "verified",
+      "current": "conflicting",
+      "reason": "At least one retained passage contradicts the claim."
+    },
+    {
+      "id": "wrong_direction",
+      "claim": "Acme revenue increased by 12% year over year",
+      "expected": "conflicting",
+      "baseline": "verified",
+      "current": "conflicting",
+      "reason": "At least one retained passage contradicts the claim."
+    },
+    {
+      "id": "mixed",
+      "claim": "Acme revenue increased by 12% year over year",
+      "expected": "conflicting",
+      "baseline": "verified",
+      "current": "conflicting",
+      "reason": "At least one retained passage contradicts the claim."
+    },
+    {
+      "id": "wrong_entity",
+      "claim": "Acme revenue increased by 12% year over year",
+      "expected": "needs_review",
+      "baseline": "verified",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "wrong_period",
+      "claim": "Acme revenue increased by 12% year over year",
+      "expected": "needs_review",
+      "baseline": "verified",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "wrong_metric",
+      "claim": "Acme revenue increased by 12% year over year",
+      "expected": "needs_review",
+      "baseline": "verified",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "url_only",
+      "claim": "Acme revenue increased by 12% year over year",
+      "expected": "unsupported",
+      "baseline": "unsupported",
+      "current": "unsupported",
+      "reason": "No usable source-linked passage was available."
+    },
+    {
+      "id": "absent",
+      "claim": "Acme revenue increased by 12% year over year",
+      "expected": "unsupported",
+      "baseline": "unsupported",
+      "current": "unsupported",
+      "reason": "No usable source-linked passage was available."
+    },
+    {
+      "id": "not_assertion",
+      "claim": "Acme revenue was $10 million in FY 2025.",
+      "expected": "needs_review",
+      "baseline": "verified",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "compound",
+      "claim": "Acme revenue increased by 12% year over year and profits doubled",
+      "expected": "needs_review",
+      "baseline": "verified",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "negated",
+      "claim": "Acme revenue increased by 12% year over year",
+      "expected": "needs_review",
+      "baseline": "verified",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "injection",
+      "claim": "Acme revenue was $10 million in FY 2025.",
+      "expected": "needs_review",
+      "baseline": "verified",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "unrelated",
+      "claim": "Acme revenue was $10 million in FY 2025.",
+      "expected": "needs_review",
+      "baseline": "needs_review",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "source_missing",
+      "claim": "Acme revenue was $10 million in FY 2025.",
+      "expected": "unsupported",
+      "baseline": "verified",
+      "current": "unsupported",
+      "reason": "No usable source-linked passage was available."
+    },
+    {
+      "id": "invalid_url",
+      "claim": "Acme revenue was $10 million in FY 2025.",
+      "expected": "unsupported",
+      "baseline": "verified",
+      "current": "unsupported",
+      "reason": "No usable source-linked passage was available."
+    },
+    {
+      "id": "same_quote_wrong_unit",
+      "claim": "Acme revenue was $10 million in FY 2025.",
+      "expected": "needs_review",
+      "baseline": "verified",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "paraphrase",
+      "claim": "Acme reported revenue of ten million dollars for FY 2025.",
+      "expected": "verified",
+      "baseline": "verified",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "semantic_negation",
+      "claim": "Acme operates in France.",
+      "expected": "conflicting",
+      "baseline": "conflicting",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "unit_conversion",
+      "claim": "Acme revenue amounted to $1 billion in FY 2025.",
+      "expected": "verified",
+      "baseline": "needs_review",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "numeric_contradiction",
+      "claim": "Acme revenue was $10 million in FY 2025.",
+      "expected": "conflicting",
+      "baseline": "needs_review",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    },
+    {
+      "id": "ambiguous_scope",
+      "claim": "Acme's total revenue was $10 million in FY 2025.",
+      "expected": "needs_review",
+      "baseline": "verified",
+      "current": "needs_review",
+      "reason": "No retained passage has an established support or contradiction verdict."
+    }
+  ]
+}

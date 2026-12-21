@@ -1,0 +1,56 @@
+﻿services:
+  postgres:
+    image: postgres:16
+    container_name: orion-deploy-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: orion_ai
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: 665BB24E3A85DE312BBDBB780B0EF3B0C8A7427A4378625B
+    ports:
+      - "5435:5432"
+    volumes:
+      - orion_reliability_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d orion_ai"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: orion-deploy-redis
+    restart: unless-stopped
+    ports:
+      - "6382:6379"
+    volumes:
+      - orion_reliability_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: orion-deploy-backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:665BB24E3A85DE312BBDBB780B0EF3B0C8A7427A4378625B@postgres:5432/orion_ai
+      REDIS_URL: redis://redis:6379
+    ports:
+      - "8003:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  orion_reliability_postgres_data:
+  orion_reliability_redis_data:
+
