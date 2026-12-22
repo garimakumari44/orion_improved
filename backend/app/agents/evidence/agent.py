@@ -38,6 +38,7 @@ directly.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from app.agents.base.agent_context import AgentContext
@@ -855,14 +856,26 @@ class EvidenceAgent(BaseAgent):
                 ):
                     continue
 
-                source = item.get(
-                    "source"
-                )
+                source = item.get("source")
+
+                if not isinstance(source, dict):
+                    continue
+
+                # Preserve the parent evidence-to-claim relationship
+                # without mutating the upstream source dictionary.
+                normalized_source = dict(source)
+                normalized_source.pop("_evidence_claim_link", None)
+                associated_claim = self._explicit_evidence_claim(item)
+
+                if associated_claim:
+                    normalized_source["_evidence_claim_link"] = (
+                        self._normalized_claim_text(associated_claim)
+                    )
 
                 self._append_source(
                     sources,
                     seen,
-                    source,
+                    normalized_source,
                 )
 
         # -----------------------------------------------------
@@ -880,10 +893,16 @@ class EvidenceAgent(BaseAgent):
         ):
             for source in runtime_sources:
 
+                if isinstance(source, dict):
+                    normalized_source = dict(source)
+                    normalized_source.pop("_evidence_claim_link", None)
+                else:
+                    normalized_source = source
+
                 self._append_source(
                     sources,
                     seen,
-                    source,
+                    normalized_source,
                 )
 
         # -----------------------------------------------------
@@ -985,6 +1004,7 @@ class EvidenceAgent(BaseAgent):
             normalized = dict(
                 source
             )
+            normalized.pop("_evidence_claim_link", None)
 
             if agent_name:
                 normalized.setdefault(
@@ -1045,6 +1065,13 @@ class EvidenceAgent(BaseAgent):
             return
 
         identity += "|" + str(source.get("passage") or source.get("content") or source.get("excerpt") or source.get("snippet") or "")
+
+        # Keep independently collected copies distinct from explicitly
+        # claim-linked copies of the same source.
+        claim_link = source.get("_evidence_claim_link")
+        if claim_link:
+            identity += "|claim:" + str(claim_link)
+
         if identity in seen:
             return
 
@@ -1058,6 +1085,131 @@ class EvidenceAgent(BaseAgent):
     # Claim Matching
     # =========================================================
 
+    @staticmethod
+    def _normalized_claim_text(value: Any) -> str:
+        """Normalize claim text for explicit evidence association."""
+        if not isinstance(value, str):
+            return ""
+        return " ".join(value.casefold().split())
+
+    @staticmethod
+    def _explicit_evidence_claim(item: dict[str, Any]) -> str:
+        """Return the parent claim explicitly associated with evidence."""
+        value = item.get("claim") or item.get("claim_text")
+
+        if isinstance(value, dict):
+            value = (
+                value.get("text")
+                or value.get("claim")
+                or value.get("statement")
+            )
+
+        if not value:
+            claim_data = item.get("claim_data")
+            if isinstance(claim_data, dict):
+                value = (
+                    claim_data.get("text")
+                    or claim_data.get("claim")
+                    or claim_data.get("statement")
+                )
+
+        return value if isinstance(value, str) else ""
+
+    @staticmethod
+    def _source_passage(source: dict[str, Any]) -> str:
+        value = (
+            source.get("passage")
+            or source.get("content")
+            or source.get("excerpt")
+            or source.get("snippet")
+        )
+        return value if isinstance(value, str) else ""
+
+    @staticmethod
+    def _passage_is_relevant(
+        claim: dict[str, Any],
+        source: dict[str, Any],
+    ) -> bool:
+        """
+        Select candidate passages using conservative lexical anchors.
+
+        This is relevance filtering, not a support/contradiction decision.
+        """
+        claim_text = claim.get("text")
+        passage = EvidenceAgent._source_passage(source)
+
+        if not isinstance(claim_text, str) or not passage:
+            return False
+
+        stop_words = {
+            "the", "and", "for", "with", "from", "that", "this",
+            "was", "were", "has", "have", "had", "its", "their",
+            "they", "them", "than", "then", "into", "onto", "over",
+            "under", "about", "after", "before", "between", "during",
+            "while", "year", "years", "per", "by", "of", "in", "on",
+            "at", "to", "a", "an", "is", "are", "be", "as",
+        }
+
+        def anchors(value: str) -> set[str]:
+            tokens = re.findall(r"\b[\w]+(?:[.%][\w]+)*\b", value.casefold())
+            return {
+                token
+                for token in tokens
+                if token not in stop_words
+                and (len(token) >= 3 or any(char.isdigit() for char in token))
+            }
+
+        claim_anchors = anchors(claim_text)
+        passage_anchors = anchors(passage)
+
+        # A shared entity name alone is not enough to associate a passage.
+        return len(claim_anchors & passage_anchors) >= 2
+
+    @staticmethod
+    def _find_direct_evidence_sources(
+        claim: dict[str, Any],
+        existing_evidence: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Find every source explicitly linked to this exact claim."""
+        target = EvidenceAgent._normalized_claim_text(claim.get("text"))
+        if not target:
+            return []
+
+        linked: list[dict[str, Any]] = []
+
+        for item in existing_evidence:
+            if not isinstance(item, dict):
+                continue
+
+            associated_claim = EvidenceAgent._explicit_evidence_claim(item)
+            if EvidenceAgent._normalized_claim_text(associated_claim) != target:
+                continue
+
+            source = item.get("source")
+            if isinstance(source, dict) and source not in linked:
+                linked.append(source)
+
+        return linked
+
+    @staticmethod
+    def _find_direct_evidence_source(
+        claim: dict[str, Any],
+        existing_evidence: list[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Backward-compatible helper returning the first explicit source."""
+        sources = EvidenceAgent._find_direct_evidence_sources(
+            claim,
+            existing_evidence,
+        )
+        return sources[0] if sources else None
+
+    @staticmethod
+    def _source_has_explicit_claim_link(
+        source: dict[str, Any],
+    ) -> bool:
+        """Identify sources carrying an explicit parent-claim association."""
+        return bool(source.get("_evidence_claim_link"))
+
     async def _match_claims(
         self,
         claims: list[dict[str, Any]],
@@ -1065,162 +1217,107 @@ class EvidenceAgent(BaseAgent):
         existing_evidence: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         """
-        Match claims to evidence.
+        Match claims to explicitly linked or relevant source passages.
 
-        First use direct source relationships from the upstream
-        agent. Then fall back to EvidenceMatcher.
+        Agent provenance alone is not a claim-to-source relationship.
+        Candidate relevance does not establish factual support.
         """
-
         matched: list[dict[str, Any]] = []
 
         for claim in claims:
+            metric = claim.get("metric")
 
-            source_agent = claim.get(
-                "source_agent"
-            )
+            target_claim = self._normalized_claim_text(claim.get("text"))
 
-            metric = claim.get(
-                "metric"
-            )
-
-            candidate_sources = [
+            # Prefer collected copies carrying trusted parent-claim provenance.
+            direct_sources = [
                 source
                 for source in sources
-                if (
-                    source.get("agent")
-                    == source_agent
-                    or source.get("source_agent")
-                    == source_agent
-                )
+                if isinstance(source, dict)
+                and source.get("_evidence_claim_link") == target_claim
             ]
 
-            # -------------------------------------------------
-            # If there is no agent-specific source, use all
-            # available sources.
-            # -------------------------------------------------
+            # Preserve compatibility when callers provide only existing_evidence.
+            if not direct_sources:
+                direct_sources = self._find_direct_evidence_sources(
+                    claim=claim,
+                    existing_evidence=existing_evidence,
+                )
 
-            if not candidate_sources:
-                candidate_sources = sources
+            candidate_sources = list(direct_sources)
 
-            # -------------------------------------------------
-            # Prefer structured source attached to existing
-            # evidence.
-            # -------------------------------------------------
+            def source_key(source: dict[str, Any]) -> tuple[str, str]:
+                identity = str(
+                    source.get("url")
+                    or source.get("name")
+                    or source.get("provider")
+                    or source
+                ).strip().lower()
 
-            direct_source = self._find_direct_evidence_source(
-                claim=claim,
-                existing_evidence=existing_evidence,
-            )
+                passage = str(
+                    source.get("passage")
+                    or source.get("content")
+                    or source.get("excerpt")
+                    or source.get("snippet")
+                    or ""
+                )
+                return identity, passage
 
-            if direct_source is not None:
+            direct_source_keys = {
+                source_key(source)
+                for source in direct_sources
+            }
 
-                candidate_sources = [direct_source, *[source for source in candidate_sources if source != direct_source]]
+            for source in sources:
+                if not isinstance(source, dict):
+                    continue
 
-            # -------------------------------------------------
-            # Direct structured-source matching
-            # -------------------------------------------------
+                # A flattened source with an explicit parent claim must not
+                # be reassigned to a different claim.
+                if self._source_has_explicit_claim_link(source):
+                    continue
+
+                # Do not add an unlinked duplicate when this exact passage
+                # already has an explicit association with the current claim.
+                if source_key(source) in direct_source_keys:
+                    continue
+
+                if (
+                    self._passage_is_relevant(claim, source)
+                    and source not in candidate_sources
+                ):
+                    candidate_sources.append(source)
 
             for source in candidate_sources:
-
                 matched.append(
                     {
-                        "claim": claim.get(
-                            "text"
-                        ),
-
+                        "claim": claim.get("text"),
                         "claim_data": claim,
-
                         "source": (
                             source.get("name")
                             or source.get("title")
                             or source.get("provider")
                         ),
-
-                        "provider": source.get(
-                            "provider"
-                        ),
-
+                        "provider": source.get("provider"),
                         "url": source.get("url") or source.get("source_url"),
-
                         "document": (
                             source.get("document")
                             or source.get("title")
                         ),
-
-                        "date": source.get(
-                            "date"
-                        ),
-
-                        "content": (
-                            source.get("passage")
-                            or source.get("content")
-                            or source.get("excerpt")
-                            or source.get("snippet")
-                        ),
+                        "date": source.get("date"),
+                        "content": self._source_passage(source),
                         "source_id": source.get("source_id"),
-
                         "metric": metric,
-
-                        "source_metadata": source,
-
+                        "source_metadata": {
+                            key: value
+                            for key, value in source.items()
+                            if key != "_evidence_claim_link"
+                        },
                         "confidence": None,
                     }
                 )
 
-
-            # -------------------------------------------------
-            # No source available -> fallback matcher
-            # -------------------------------------------------
-
-            if not candidate_sources:
-
-                fallback = await self.matcher.match(
-                    [claim],
-                    sources,
-                )
-
-                matched.extend(
-                    fallback
-                )
-
         return matched
-
-    @staticmethod
-    def _find_direct_evidence_source(
-        claim: dict[str, Any],
-        existing_evidence: list[dict[str, Any]],
-    ) -> dict[str, Any] | None:
-
-        source_agent = claim.get(
-            "source_agent"
-        )
-
-        for item in existing_evidence:
-
-            if not isinstance(
-                item,
-                dict,
-            ):
-                continue
-
-            source = item.get(
-                "source"
-            )
-
-            if not isinstance(
-                source,
-                dict,
-            ):
-                continue
-
-            if (
-                source_agent
-                and source.get("agent")
-                == source_agent
-            ):
-                return source
-
-        return None
 
     # =========================================================
     # Validation

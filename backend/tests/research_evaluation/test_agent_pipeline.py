@@ -21,7 +21,13 @@ async def test_evidence_and_critic_share_context_and_keep_conflicts():
         ],
     }))
     evidence = await EvidenceAgent(services).run(context)
-    assert evidence.data["evidence_count"] >= 3
+    # Only the two revenue passages are relevant evidence.
+    assert evidence.data["evidence_count"] == 2
+    assert len(evidence.data["claims"]) == 2
+    assert {
+        item["claim"] for item in evidence.data["matched_evidence"]
+    } == {claim}
+
     context.add_result(evidence)
     critic = await CriticAgent(services).run(context)
     assert critic.error is None, critic.error
