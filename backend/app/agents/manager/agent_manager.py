@@ -11,40 +11,42 @@ Canonical execution architecture:
     ExecutionEngine
           |
           v
-    AgentContext
+      AgentContext
           |
           v
         Worker
           |
           v
-    AgentManager
+     AgentManager
        /      \
       v        v
 AgentRegistry AgentServices
       |
       v
-  BaseAgent
+   BaseAgent
       |
       v
 Specialized Agent
 
+
 IMPORTANT CONTEXT RULE
 ----------------------
 
-ExecutionEngine creates exactly ONE AgentContext for an execution.
+ExecutionEngine creates exactly ONE AgentContext
+for an execution.
 
 That SAME object must travel through:
 
     ExecutionEngine
           |
           v
-    AgentContext
+      AgentContext
           |
           v
         Worker
           |
           v
-    AgentManager
+     AgentManager
           |
           v
       BaseAgent
@@ -52,15 +54,17 @@ That SAME object must travel through:
           v
 Specialized Agent
 
-AgentManager MUST NEVER create or reconstruct AgentContext.
+AgentManager MUST NEVER create or reconstruct
+AgentContext.
 
-AgentManager only:
+AgentManager responsibilities:
 
-- receives the existing AgentContext
-- validates it
-- enriches runtime state
-- forwards the same object
-- stores results on that same object
+- Receives the existing AgentContext.
+- Validates the context.
+- Resolves agents.
+- Injects canonical AgentServices.
+- Forwards the same context object.
+- Validates the returned AgentResult.
 
 OWNERSHIP
 ---------
@@ -79,26 +83,39 @@ AgentManager
     -> resolves agents
     -> injects AgentServices
     -> validates context
-    -> executes agent lifecycle
+    -> delegates execution to BaseAgent
     -> propagates canonical AgentContext
 
 BaseAgent
     -> owns common agent lifecycle
+    -> owns initialization
+    -> owns task validation
+    -> owns result registration
+    -> owns observability
+    -> owns cleanup
 
 Specialized Agent
-    -> implements domain-specific execute logic
+    -> implements domain-specific run(context)
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Iterable, Optional, Type
+
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    Optional,
+    Type,
+)
 
 from app.agents.base.agent_context import AgentContext
 from app.agents.base.agent_result import AgentResult
 from app.agents.base.agent_services import AgentServices
 from app.agents.base.base_agent import BaseAgent
 from app.agents.base.registry import AgentRegistry
+
 
 logger = logging.getLogger(__name__)
 
@@ -109,27 +126,29 @@ class AgentManager:
 
     Responsibilities
     ----------------
-    - Register agents
-    - Resolve agents
-    - Construct agents
-    - Inject shared AgentServices
-    - Validate AgentContext
-    - Execute agent lifecycle
-    - Propagate canonical AgentContext
-    - Validate AgentResult
-    - Expose agent metadata
+
+    - Register agents.
+    - Resolve agents.
+    - Construct agents.
+    - Inject shared AgentServices.
+    - Validate AgentContext.
+    - Delegate execution to BaseAgent.
+    - Propagate canonical AgentContext.
+    - Validate AgentResult.
+    - Expose agent metadata.
 
     AgentManager does NOT:
 
-    - Create AgentContext
-    - Reconstruct AgentContext
-    - Convert AgentContext to dictionaries
-    - Create research records
-    - Own research lifecycle
-    - Build execution plans
-    - Decide research strategy
-    - Construct individual services
-    - Build agent-specific task dictionaries
+    - Create AgentContext.
+    - Reconstruct AgentContext.
+    - Convert AgentContext to dictionaries.
+    - Create research records.
+    - Own research lifecycle.
+    - Build execution plans.
+    - Decide research strategy.
+    - Construct individual services.
+    - Build agent-specific task dictionaries.
+    - Manage BaseAgent initialization or cleanup.
     """
 
     # =========================================================
@@ -206,8 +225,6 @@ class AgentManager:
     ) -> AgentContext:
         """
         Validate the canonical AgentContext.
-
-        IMPORTANT:
 
         This method NEVER creates a context.
 
@@ -400,12 +417,16 @@ class AgentManager:
         self,
         name: str,
     ) -> bool:
-        """Return True if an agent is registered."""
+        """
+        Return True if an agent is registered.
+        """
 
         if not isinstance(name, str):
             return False
 
-        return self.registry.exists(name.strip())
+        return self.registry.exists(
+            name.strip()
+        )
 
     # =========================================================
 
@@ -413,7 +434,9 @@ class AgentManager:
         self,
         name: str,
     ) -> Type[BaseAgent]:
-        """Resolve an agent class from the registry."""
+        """
+        Resolve an agent class from the registry.
+        """
 
         if not isinstance(name, str):
             raise TypeError(
@@ -481,7 +504,9 @@ class AgentManager:
         }
 
         try:
-            agent = agent_class(**constructor_kwargs)
+            agent = agent_class(
+                **constructor_kwargs
+            )
 
         except TypeError as exc:
             logger.exception(
@@ -503,7 +528,11 @@ class AgentManager:
                 "a BaseAgent instance."
             )
 
-        if getattr(agent, "services", None) is not self.services:
+        if getattr(
+            agent,
+            "services",
+            None,
+        ) is not self.services:
             raise RuntimeError(
                 f"Agent '{name}' was not initialized "
                 "with the canonical AgentServices instance."
@@ -533,6 +562,11 @@ class AgentManager:
         """
         Validate whether an agent can execute the supplied
         canonical AgentContext.
+
+        This is a standalone validation operation.
+
+        The normal execution path delegates task validation
+        to BaseAgent.execute().
         """
 
         if not isinstance(agent, BaseAgent):
@@ -591,6 +625,8 @@ class AgentManager:
 
         The exact object supplied by Worker is forwarded
         directly through the agent lifecycle.
+
+        BaseAgent owns the complete agent lifecycle.
         """
 
         if not isinstance(agent_name, str):
@@ -607,11 +643,18 @@ class AgentManager:
 
         context = self._require_context(context)
 
-        resolved_agent_kwargs = (
-            dict(agent_kwargs)
-            if agent_kwargs is not None
-            else {}
-        )
+        if agent_kwargs is not None:
+            if not isinstance(agent_kwargs, dict):
+                raise TypeError(
+                    "agent_kwargs must be a dictionary."
+                )
+
+            resolved_agent_kwargs = dict(
+                agent_kwargs
+            )
+
+        else:
+            resolved_agent_kwargs = {}
 
         logger.info(
             "AgentManager.execute | "
@@ -651,7 +694,9 @@ class AgentManager:
             **resolved_agent_kwargs,
         )
 
-        context.set_current_agent(agent_name)
+        context.set_current_agent(
+            agent_name
+        )
 
         return await self.execute_agent(
             agent,
@@ -673,21 +718,28 @@ class AgentManager:
         """
         Execute an already-instantiated BaseAgent.
 
-        Common lifecycle:
+        BaseAgent owns the common lifecycle:
 
-            validate
+            validate context
+                ↓
+            validate services
                 ↓
             initialize
                 ↓
-             execute
+            validate task
                 ↓
-          validate result
+            execute specialized run()
                 ↓
-           store result
+            validate AgentResult
+                ↓
+            register result
+                ↓
+            record observability
                 ↓
             cleanup
 
-        No AgentContext reconstruction occurs.
+        AgentManager delegates this lifecycle and does not
+        repeat any of these operations.
         """
 
         if not isinstance(agent, BaseAgent):
@@ -695,7 +747,9 @@ class AgentManager:
                 "agent must be a BaseAgent instance."
             )
 
-        context = self._require_context(context)
+        context = self._require_context(
+            context
+        )
 
         resolved_agent_name = (
             agent_name
@@ -712,49 +766,21 @@ class AgentManager:
             or agent.__class__.__name__
         )
 
+        if not isinstance(
+            resolved_agent_name,
+            str,
+        ) or not resolved_agent_name.strip():
+            resolved_agent_name = (
+                agent.__class__.__name__
+            )
+
+        resolved_agent_name = (
+            resolved_agent_name.strip()
+        )
+
         context.set_current_agent(
             resolved_agent_name
         )
-
-        # =====================================================
-        # Validate
-        # =====================================================
-
-        is_valid = await self.validate_agent(
-            agent,
-            context,
-        )
-
-        if not is_valid:
-            raise ValueError(
-                f"Agent validation failed "
-                f"for '{resolved_agent_name}'."
-            )
-
-        # =====================================================
-        # Initialize
-        # =====================================================
-
-        try:
-            await agent.initialize()
-
-        except Exception as exc:
-            logger.exception(
-                "Agent initialization failed | "
-                "agent=%s | "
-                "context_id=%s",
-                resolved_agent_name,
-                id(context),
-            )
-
-            raise RuntimeError(
-                f"Agent '{resolved_agent_name}' "
-                f"initialization failed: {exc}"
-            ) from exc
-
-        # =====================================================
-        # Execute
-        # =====================================================
 
         logger.info(
             "AgentManager context before execution | "
@@ -779,7 +805,7 @@ class AgentManager:
 
         except Exception as exc:
             logger.exception(
-                "Agent execution failed | "
+                "Agent execution boundary failed | "
                 "agent=%s | "
                 "context_id=%s | "
                 "research_id=%r | "
@@ -799,55 +825,15 @@ class AgentManager:
                 f"execution failed: {exc}"
             ) from exc
 
-        # =====================================================
-        # Validate result
-        # =====================================================
-
-        if not isinstance(result, AgentResult):
+        if not isinstance(
+            result,
+            AgentResult,
+        ):
             raise TypeError(
                 f"Agent '{resolved_agent_name}' returned "
                 f"{type(result).__name__}; "
                 "expected AgentResult."
             )
-
-        # =====================================================
-        # Store result
-        # =====================================================
-
-        context.add_result(result)
-
-        # =====================================================
-        # Cleanup
-        # =====================================================
-
-        try:
-            await agent.cleanup()
-
-        except Exception as exc:
-            logger.exception(
-                "Agent cleanup failed | "
-                "agent=%s | "
-                "context_id=%s",
-                resolved_agent_name,
-                id(context),
-            )
-
-            try:
-                context.set_metadata(
-                    "cleanup_error",
-                    str(exc),
-                )
-
-            except Exception:
-                logger.exception(
-                    "Failed to store agent cleanup error "
-                    "in AgentContext | agent=%s",
-                    resolved_agent_name,
-                )
-
-        # =====================================================
-        # Completed
-        # =====================================================
 
         logger.info(
             "Agent completed | "
@@ -880,7 +866,9 @@ class AgentManager:
     def list_agents(
         self,
     ) -> Iterable[str]:
-        """Return all registered agent names."""
+        """
+        Return all registered agent names.
+        """
 
         return [
             metadata.agent_id
@@ -893,7 +881,9 @@ class AgentManager:
         self,
         name: str,
     ) -> Dict[str, Any]:
-        """Return metadata for a registered agent."""
+        """
+        Return metadata for a registered agent.
+        """
 
         metadata = self.registry.get(name)
 
@@ -923,7 +913,7 @@ class AgentManager:
         self,
     ) -> list[Dict[str, Any]]:
         """
-        Return metadata for all registered agents.
+        Return metadata for all agents.
 
         A malformed agent entry does not prevent metadata
         for the remaining agents from being returned.
@@ -947,4 +937,3 @@ class AgentManager:
                 )
 
         return result
-

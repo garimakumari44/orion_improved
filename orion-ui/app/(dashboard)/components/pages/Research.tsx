@@ -1319,6 +1319,28 @@ function normalizeResearchResult(
       : existing?.insights ?? [];
 
   /* ---------------------------------------------------------------------- */
+  /* Raw Agent Outputs and Citations                                        */
+  /* ---------------------------------------------------------------------- */
+
+  const normalizedAgentResults =
+    firstNonEmptyArray(
+      root.agent_results,
+      root.agentResults,
+      root.executions,
+      root.results,
+      nestedResearch?.agent_results,
+      nestedResearch?.agentResults,
+    );
+
+  const normalizedCitations =
+    firstNonEmptyArray(
+      root.citations,
+      root.sources,
+      nestedResearch?.citations,
+      nestedResearch?.sources,
+    );
+
+  /* ---------------------------------------------------------------------- */
   /* Stages                                                                 */
   /* ---------------------------------------------------------------------- */
 
@@ -1467,6 +1489,16 @@ function normalizeResearchResult(
 
     insights:
       normalizedInsights,
+
+    agentResults:
+      normalizedAgentResults.length > 0
+        ? normalizedAgentResults
+        : existing?.agentResults ?? [],
+
+    citations:
+      normalizedCitations.length > 0
+        ? normalizedCitations
+        : existing?.citations ?? [],
 
     stages:
       normalizedStages,
@@ -1784,8 +1816,6 @@ export function ResearchPage({
             setProgress(100);
 
             const missingCompletedData =
-              normalized.insights
-                .length === 0 ||
               normalized.evidence
                 .length === 0 ||
               !normalized.report ||
@@ -1936,8 +1966,6 @@ export function ResearchPage({
               setProgress(100);
 
               const missingCompletedData =
-                normalized.insights
-                  .length === 0 ||
                 normalized.evidence
                   .length === 0 ||
                 !normalized.report ||

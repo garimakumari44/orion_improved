@@ -1,113 +1,137 @@
-"""
-Tests for BaseAgent.
-"""
+
+from types import SimpleNamespace
 
 import pytest
 
 from app.agents.base.base_agent import BaseAgent
 from app.agents.base.agent_context import AgentContext
+from app.agents.base.agent_result import AgentResult, AgentStatus
+from app.agents.base.agent_services import AgentServices
+
+
+def make_services():
+    """
+    Build a valid AgentServices dependency container.
+
+    The runtime contract requires all seven core dependencies.
+    Lightweight objects are sufficient for these lifecycle tests
+    because the test agents do not call the services themselves.
+    """
+    return AgentServices(
+        llm=SimpleNamespace(),
+        knowledge=SimpleNamespace(),
+        retrieval=SimpleNamespace(),
+        memory=SimpleNamespace(),
+        tools=SimpleNamespace(),
+        mcp=SimpleNamespace(),
+        orchestration=SimpleNamespace(),
+    )
 
 
 class SuccessAgent(BaseAgent):
-    def __init__(self):
-        super().__init__(
-            name="success",
-            description="Successful test agent",
-            capabilities={"testing"},
+    agent_id = "success"
+    async def run(self, context: AgentContext) -> AgentResult:
+        context.set_data("result", 123)
+        context.set_memory("cached", True)
+
+        return AgentResult.success(
+            agent_name="success",
+            data={"success": True},
+            task_id=context.task_id,
         )
-
-    async def execute(self, context: AgentContext):
-        context.set_output("result", 123)
-        context.set_state("status", "done")
-        context.remember("cached", True)
-
-        return {"success": True}
 
 
 class FailureAgent(BaseAgent):
-    def __init__(self):
-        super().__init__(
-            name="failure",
-            description="Failure test agent",
-            capabilities={"testing"},
-        )
-
-    async def execute(self, context: AgentContext):
+    agent_id = "failure"
+    async def run(self, context: AgentContext) -> AgentResult:
         raise RuntimeError("agent failed")
-
-
-# ---------------------------------------------------------------------
-# BaseAgent.run()
-# ---------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_run_success():
+    services = make_services()
 
-    context = AgentContext(query="hello")
+    context = AgentContext(
+        query="hello",
+        task_id="task-success",
+        task_type="testing",
+        services=services,
+    )
 
-    agent = SuccessAgent()
+    agent = SuccessAgent(services=services)
 
-    result = await agent.run(context)
+    result = await agent.execute(context)
 
-    assert result == {"success": True}
+    assert isinstance(result, AgentResult)
+    assert result.status == AgentStatus.COMPLETED
+    assert result.data == {"success": True}
+    assert result.agent_name == "success"
+    assert result.task_id == "task-success"
 
-    assert context.get_output("result") == 123
+    assert context.get_data("result") == 123
+    assert context.get_memory("cached") is True
 
-    assert context.get_state("status") == "done"
-
-    assert context.recall("cached") is True
-
-    assert context.errors == []
+    assert context.get_result("success") is result
 
 
 @pytest.mark.asyncio
 async def test_run_failure():
+    services = make_services()
 
-    context = AgentContext(query="hello")
+    context = AgentContext(
+        query="hello",
+        task_id="task-failure",
+        task_type="testing",
+        services=services,
+    )
 
-    agent = FailureAgent()
+    agent = FailureAgent(services=services)
 
-    with pytest.raises(RuntimeError):
-        await agent.run(context)
+    result = await agent.execute(context)
 
-    assert len(context.errors) == 1
+    assert isinstance(result, AgentResult)
+    assert result.status == AgentStatus.FAILED
+    assert result.agent_name == "failure"
+    assert "agent failed" in str(result.error)
 
-    assert context.errors[0] == "agent failed"
-
-
-# ---------------------------------------------------------------------
-# supports()
-# ---------------------------------------------------------------------
-
-
-def test_supports():
-
-    agent = SuccessAgent()
-
-    assert agent.supports("testing") is True
-
-    assert agent.supports("research") is False
+    assert context.get_result("failure") is result
 
 
-# ---------------------------------------------------------------------
-# AgentContext helpers
-# ---------------------------------------------------------------------
+def test_agent_services_identity():
+    services = make_services()
+    agent = SuccessAgent(services=services)
+
+    assert agent.services is services
 
 
-def test_agent_context():
-
+def test_agent_context_helpers():
     context = AgentContext(query="AI")
 
-    context.set_output("summary", "done")
-    context.set_state("phase", 2)
-    context.remember("company", "OpenAI")
-    context.add_error("network")
+    context.set_data("summary", "done")
+    context.set_memory("company", "OpenAI")
+    context.add_evidence({"claim": "Example claim"})
+    context.add_citation("https://example.com")
 
-    assert context.get_output("summary") == "done"
+    assert context.get_data("summary") == "done"
+    assert context.get_memory("company") == "OpenAI"
+    assert context.evidence == [{"claim": "Example claim"}]
+    assert context.citations == ["https://example.com"]
 
-    assert context.get_state("phase") == 2
 
-    assert context.recall("company") == "OpenAI"
+@pytest.mark.asyncio
+async def test_execute_rejects_different_services_instance():
+    agent_services = make_services()
+    context_services = make_services()
 
-    assert context.errors == ["network"]
+    agent = SuccessAgent(services=agent_services)
+
+    context = AgentContext(
+        task_id="task-identity",
+        task_type="testing",
+        services=context_services,
+    )
+
+    result = await agent.execute(context)
+
+    assert result.status == AgentStatus.FAILED
+    assert "services" in str(result.error).lower()

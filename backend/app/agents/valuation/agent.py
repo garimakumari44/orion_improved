@@ -4,41 +4,18 @@ app/agents/valuation/agent.py
 
 Valuation Analysis Agent.
 
-Performs intrinsic and relative valuation using financial,
-market, company, and comparable-company evidence available
-through AgentContext and AgentServices.
+Performs intrinsic and relative valuation using evidence
+available through AgentContext and AgentServices.
 
-Canonical architecture:
-
-    ExecutionEngine
-          |
-          v
-    AgentContext
-          |
-          v
-    BaseAgent.execute()
-          |
-          v
-    ValuationAgent.run(context)
-          |
-          +--> upstream AgentResults / research evidence
-          |
-          +--> deterministic valuation models
-          |       +--> DCFModel
-          |       +--> ComparableAnalysis
-          |       +--> MultiplesAnalysis
-          |       +--> SensitivityAnalysis
-          |
-          +--> optional LLM synthesis
-          |
-          v
-      AgentResult
+Deterministic financial calculations remain authoritative.
+LLM synthesis is optional and cannot modify valuation figures.
 """
 
 from __future__ import annotations
 
-import inspect
 import logging
+import math
+from dataclasses import asdict, is_dataclass
 from typing import Any, Dict, List, Optional
 
 from app.agents.base.agent_context import AgentContext
@@ -53,51 +30,21 @@ from .models import (
     ValuationInput,
     ValuationReport,
 )
-from .multiples import MultiplesAnalysis
-from .sensitivity import SensitivityAnalysis
 
 
 logger = logging.getLogger(__name__)
 
 
 class ValuationAgent(BaseAgent):
-    """
-    Valuation research agent.
-
-    Responsibilities
-    ----------------
-    - Perform intrinsic valuation.
-    - Perform relative valuation.
-    - Analyze trading multiples.
-    - Generate valuation scenarios.
-    - Produce deterministic valuation conclusions.
-    - Optionally synthesize valuation evidence with an LLM.
-
-    Runtime boundary
-    ----------------
-    AgentContext -> AgentResult
-
-    Shared capabilities are accessed through the canonical
-    AgentServices container inherited from BaseAgent.
-
-    Domain-specific valuation logic remains in deterministic
-    valuation models.
-    """
-
-    # =========================================================
-    # Agent Metadata
-    # =========================================================
+    """Deterministic valuation agent with optional LLM synthesis."""
 
     agent_id = "valuation"
-
     category = "research"
-
     display_name = "Valuation Analysis Agent"
 
     description = (
         "Performs intrinsic and relative valuation using "
-        "financial, market, company, and comparable-company "
-        "evidence."
+        "financial, market, company, and comparable-company evidence."
     )
 
     capabilities = [
@@ -108,127 +55,299 @@ class ValuationAgent(BaseAgent):
         "sensitivity_analysis",
     ]
 
-    # =========================================================
-    # Initialization
-    # =========================================================
-
-    def __init__(
-        self,
-        services: AgentServices,
-    ) -> None:
-        """
-        Initialize the valuation agent.
-
-        Shared infrastructure is injected through AgentServices.
-
-        Valuation-specific deterministic models are created
-        inside the analysis boundary because they are lightweight
-        domain objects rather than application-wide services.
-        """
-
-        super().__init__(
-            services=services,
-        )
+    def __init__(self, services: AgentServices) -> None:
+        super().__init__(services=services)
 
     # =========================================================
     # Execution
     # =========================================================
 
-    async def run(
-        self,
-        context: AgentContext,
-    ) -> AgentResult:
-        """
-        Execute valuation analysis.
-
-        Canonical BaseAgent contract:
-
-            run(context)
-
-        BaseAgent owns:
-
-            - context validation
-            - service validation
-            - task validation
-            - lifecycle management
-            - generic exception handling
-            - result normalization
-            - result registration
-            - cleanup
-
-        Therefore this method does not implement a broad
-        try/except execution boundary.
-        """
-
+    async def run(self, context: AgentContext) -> AgentResult:
         logger.info(
-            "Starting valuation analysis | "
-            "agent=%s | research_id=%s | company=%s",
+            "Starting valuation analysis | agent=%s | research_id=%s | company=%s",
             self.agent_id,
-            getattr(
-                context,
-                "research_id",
-                None,
-            ),
+            getattr(context, "research_id", None),
             self._company_name(context),
         )
 
-        # -----------------------------------------------------
-        # Build normalized valuation input
-        # -----------------------------------------------------
-
-        valuation_input = await self._build_valuation_input(
-            context,
-        )
-
-        # -----------------------------------------------------
-        # Resolve comparable companies
-        # -----------------------------------------------------
-
-        peers = await self._get_peers(
-            context,
-        )
-
-        # -----------------------------------------------------
-        # Deterministic valuation
-        # -----------------------------------------------------
+        valuation_input = await self._build_valuation_input(context)
+        peers = await self._get_peers(context)
 
         report = self.analyze(
             valuation_input=valuation_input,
             peers=peers,
         )
 
-        # -----------------------------------------------------
-        # Optional LLM synthesis
-        #
-        # Deterministic valuation remains authoritative.
-        # -----------------------------------------------------
-
         report = await self._synthesize(
             context=context,
             report=report,
         )
 
-        # -----------------------------------------------------
-        # Canonical AgentResult
-        # -----------------------------------------------------
-
         return AgentResult.success(
             agent_name=self.agent_id,
-            task_id=getattr(
-                context,
-                "task_id",
-                None,
-            ),
-            data=self._report_to_data(
-                report,
-            ),
+            task_id=getattr(context, "task_id", None),
+            data=self._report_to_data(report),
             metadata={
                 "company": valuation_input.company_name,
-                "valuation_methods": self._valuation_methods(
-                    report,
-                ),
+                "valuation_methods": self._valuation_methods(report),
             },
         )
+
+    # =========================================================
+    # Deterministic Analysis
+    # =========================================================
+
+    def analyze(
+        self,
+        valuation_input: ValuationInput,
+        peers: Optional[List[ComparableCompany]] = None,
+    ) -> ValuationReport:
+        """
+        Perform deterministic valuation.
+
+        DCF is calculated only when FCF, shares, FCF growth,
+        and discount rate are available and valid.
+
+        Relative analysis is calculated only from supplied peers.
+        """
+
+        report = ValuationReport(
+            company=valuation_input.company_name,
+        )
+
+        # -----------------------------------------------------
+        # DCF
+        # -----------------------------------------------------
+
+        fcf = self._finite_float(valuation_input.free_cash_flow)
+        shares = self._finite_float(valuation_input.shares_outstanding)
+        growth = self._finite_float(valuation_input.growth_rate)
+        discount = self._finite_float(valuation_input.discount_rate)
+
+        if all(value is not None for value in (fcf, shares, growth, discount)):
+            if shares <= 0:
+                logger.warning(
+                    "DCF skipped: shares outstanding must be positive."
+                )
+            elif discount <= 0:
+                logger.warning(
+                    "DCF skipped: discount rate must be positive."
+                )
+            elif discount <= 0.03:
+                logger.warning(
+                    "DCF skipped: discount rate must exceed the "
+                    "current DCF terminal-growth assumption of 3%%."
+                )
+            else:
+                try:
+                    dcf_model = DCFModel(
+                        growth_rate=growth,
+                        discount_rate=discount,
+                    )
+
+                    report.dcf = dcf_model.calculate(
+                        free_cash_flow=fcf,
+                        shares_outstanding=shares,
+                    )
+
+                except (ValueError, TypeError, ArithmeticError):
+                    logger.exception(
+                        "DCF calculation failed for %s.",
+                        valuation_input.company_name,
+                    )
+        else:
+            logger.info(
+                "DCF skipped: one or more required inputs are missing "
+                "or invalid for %s.",
+                valuation_input.company_name,
+            )
+
+        # -----------------------------------------------------
+        # Comparable companies
+        # -----------------------------------------------------
+
+        normalized_peers = self._normalize_peers(peers or [])
+
+        if normalized_peers:
+            try:
+                comparable_analysis = ComparableAnalysis(
+                    companies=normalized_peers,
+                )
+
+                summary = comparable_analysis.valuation_summary()
+
+                report.comparable_analysis = self._report_to_data(
+                    summary
+                ) if is_dataclass(summary) else (
+                    summary if isinstance(summary, dict) else {}
+                )
+
+            except Exception:
+                logger.exception(
+                    "Comparable-company analysis failed for %s.",
+                    valuation_input.company_name,
+                )
+
+        # -----------------------------------------------------
+        # Multiples and sensitivity
+        # -----------------------------------------------------
+        #
+        # Not calculated in this implementation.
+        #
+        # The current input contract does not yet establish all
+        # required target-company financials and peer-derived
+        # multiples. Sensitivity also needs to recalculate the
+        # DCF forecast for each WACC / terminal-growth scenario.
+        #
+        # Returning empty dictionaries is preferable to presenting
+        # unsupported valuation outputs.
+        # -----------------------------------------------------
+
+        report.multiples_analysis = {}
+        report.sensitivity_analysis = {}
+
+        # -----------------------------------------------------
+        # Deterministic conclusion
+        # -----------------------------------------------------
+
+        report.conclusion = self._build_deterministic_conclusion(
+            valuation_input=valuation_input,
+            report=report,
+            peer_count=len(normalized_peers),
+        )
+
+        return report
+
+    def _build_deterministic_conclusion(
+        self,
+        valuation_input: ValuationInput,
+        report: ValuationReport,
+        peer_count: int,
+    ) -> str:
+        """Build a conclusion using only calculated results."""
+
+        statements = []
+
+        if report.dcf is not None:
+            fair_value = self._finite_float(
+                report.dcf.fair_value_per_share
+            )
+
+            if fair_value is not None:
+                statements.append(
+                    "A discounted cash flow valuation was calculated "
+                    "using the available FCF, growth, discount-rate, "
+                    "and share-count assumptions."
+                )
+        else:
+            statements.append(
+                "A DCF valuation could not be calculated because "
+                "required financial inputs were unavailable or invalid."
+            )
+
+        if report.comparable_analysis:
+            statements.append(
+                f"Comparable-company analysis used {peer_count} "
+                "normalized peer records."
+            )
+        else:
+            statements.append(
+                "Comparable-company valuation was unavailable "
+                "because usable peer records were not supplied."
+            )
+
+        statements.append(
+            "The results should be interpreted in light of the "
+            "available inputs and model assumptions."
+        )
+
+        return " ".join(statements)
+
+    # =========================================================
+    # Peer Retrieval
+    # =========================================================
+
+    async def _get_peers(
+        self,
+        context: AgentContext,
+    ) -> List[ComparableCompany]:
+        """
+        Retrieve peer evidence from upstream results or context data.
+
+        Only explicitly named peer/comparable sections are considered.
+        No peers are generated or inferred.
+        """
+
+        candidates = []
+
+        agent_results = getattr(
+            context,
+            "agent_results",
+            None,
+        )
+
+        if isinstance(agent_results, dict):
+            for key in (
+                "comparables",
+                "comparable",
+                "peer_analysis",
+                "peers",
+            ):
+                if key in agent_results:
+                    candidates.append(
+                        self._extract_result_data(agent_results[key])
+                    )
+
+        for key in (
+            "peer_companies",
+            "comparable_companies",
+            "peers",
+            "comparables",
+            "peer_analysis",
+        ):
+            data = self._get_context_data(context, key)
+
+            if data:
+                candidates.append(data)
+
+        for candidate in candidates:
+            raw_peers = self._extract_peer_records(candidate)
+
+            normalized = self._normalize_peers(raw_peers)
+
+            if normalized:
+                logger.info(
+                    "Resolved %d comparable companies.",
+                    len(normalized),
+                )
+                return normalized
+
+        logger.info("No usable comparable-company records were found.")
+        return []
+
+    @staticmethod
+    def _extract_peer_records(data: Any) -> Any:
+        """Extract peer records from supported container shapes."""
+
+        if isinstance(data, (list, tuple)):
+            return data
+
+        if not isinstance(data, dict):
+            return []
+
+        for key in (
+            "peer_companies",
+            "comparable_companies",
+            "peers",
+            "comparables",
+            "companies",
+        ):
+            value = data.get(key)
+
+            if isinstance(value, (list, tuple, dict)):
+                return value
+
+        return []
 
     # =========================================================
     # Input Construction
@@ -238,68 +357,77 @@ class ValuationAgent(BaseAgent):
         self,
         context: AgentContext,
     ) -> ValuationInput:
-        """
-        Build ValuationInput from upstream research context.
 
-        Valuation consumes normalized upstream outputs rather
-        than reaching directly into arbitrary application state.
-        """
-
-        company = self._get_company_data(
-            context,
-        )
-
-        financial = self._get_financial_data(
-            context,
-        )
-
-        market = self._get_market_data(
-            context,
-        )
+        company = self._get_company_data(context)
+        financial = self._get_financial_data(context)
+        market = self._get_market_data(context)
 
         company_name = (
             company.get("name")
             or company.get("company_name")
             or company.get("company")
-            or getattr(
-                context,
-                "company",
-                None,
-            )
-            or getattr(
-                context,
-                "company_name",
-                None,
-            )
+            or financial.get("company_name")
+            or financial.get("company")
+            or getattr(context, "company", None)
+            or getattr(context, "company_name", None)
             or "Unknown Company"
         )
 
+        financial_sources = [financial]
+
+        nested_financial_data = financial.get("financial_data")
+
+        if isinstance(nested_financial_data, dict):
+            financial_sources.append(nested_financial_data)
+
+        for source in list(financial_sources):
+            nested_metrics = source.get("financial_metrics")
+
+            if isinstance(nested_metrics, dict):
+                financial_sources.append(nested_metrics)
+
+        def first_financial_value(*keys: str) -> Any:
+            for source in financial_sources:
+                value = self._first_value(source, *keys)
+
+                if value is not None:
+                    return value
+
+            return None
+
         return ValuationInput(
-            company_name=str(
-                company_name,
+            company_name=str(company_name),
+            ticker=(
+                company.get("ticker")
+                or financial.get("ticker")
             ),
-            free_cash_flow=self._first_value(
-                financial,
+            revenue=first_financial_value(
+                "revenue",
+                "revenue_ttm",
+                "total_revenue",
+            ),
+            earnings=first_financial_value(
+                "net_income",
+                "earnings",
+                "net_income_ttm",
+            ),
+            free_cash_flow=first_financial_value(
                 "free_cash_flow",
                 "free_cash_flow_ttm",
                 "fcf",
                 "fcf_ttm",
             ),
-            shares_outstanding=self._first_value(
-                financial,
+            shares_outstanding=first_financial_value(
                 "shares_outstanding",
                 "shares",
                 "shares_out",
             ),
-            growth_rate=self._first_value(
-                financial,
-                "growth_rate",
-                "revenue_growth",
+            growth_rate=first_financial_value(
                 "fcf_growth",
-                "earnings_growth",
+                "fcf_growth_rate",
+                "growth_rate",
             ),
-            discount_rate=self._first_value(
-                financial,
+            discount_rate=first_financial_value(
                 "discount_rate",
                 "wacc",
             ),
@@ -309,237 +437,11 @@ class ValuationAgent(BaseAgent):
                 "current_price",
                 "share_price",
             ),
+            financial_data=financial,
         )
 
     # =========================================================
-    # Comparable Companies
-    # =========================================================
-
-    async def _get_peers(
-        self,
-        context: AgentContext,
-    ) -> List[ComparableCompany]:
-        """
-        Resolve comparable companies from upstream research.
-
-        Preferred sources:
-
-        1. valuation AgentResult
-        2. valuation context data
-        3. company AgentResult
-        4. company context data
-
-        No independent retrieval infrastructure is constructed.
-        """
-
-        valuation_data = self._get_context_data(
-            context,
-            "valuation",
-        )
-
-        peers = valuation_data.get(
-            "peers",
-        )
-
-        if peers:
-            return self._normalize_peers(
-                peers,
-            )
-
-        company_data = self._get_company_data(
-            context,
-        )
-
-        peers = company_data.get(
-            "peers",
-        )
-
-        if peers:
-            return self._normalize_peers(
-                peers,
-            )
-
-        return []
-
-    # =========================================================
-    # Deterministic Valuation
-    # =========================================================
-
-    def analyze(
-        self,
-        valuation_input: ValuationInput,
-        peers: Optional[
-            List[ComparableCompany]
-        ] = None,
-    ) -> ValuationReport:
-        """
-        Run deterministic valuation models.
-
-        This method contains no orchestration concerns and
-        does not call the LLM.
-        """
-
-        logger.info(
-            "Running valuation models | company=%s",
-            valuation_input.company_name,
-        )
-
-        report = ValuationReport(
-            company=valuation_input.company_name,
-        )
-
-        # =====================================================
-        # 1. DCF
-        # =====================================================
-
-        if (
-            valuation_input.free_cash_flow is not None
-            and valuation_input.shares_outstanding is not None
-        ):
-            dcf_model = DCFModel(
-                growth_rate=(
-                    valuation_input.growth_rate
-                    if valuation_input.growth_rate is not None
-                    else 0.05
-                ),
-                discount_rate=(
-                    valuation_input.discount_rate
-                    if valuation_input.discount_rate is not None
-                    else 0.10
-                ),
-            )
-
-            report.dcf = dcf_model.calculate(
-                free_cash_flow=(
-                    valuation_input.free_cash_flow
-                ),
-                shares_outstanding=(
-                    valuation_input.shares_outstanding
-                ),
-            )
-
-        # =====================================================
-        # 2. Comparable Companies
-        # =====================================================
-
-        if peers:
-            comparable_model = ComparableAnalysis(
-                peers,
-            )
-
-            report.comparable_analysis = (
-                comparable_model.valuation_summary()
-            )
-
-        # =====================================================
-        # 3. Trading Multiples
-        # =====================================================
-
-        multiples_model = MultiplesAnalysis()
-
-        report.multiples_analysis = {
-            "status": "Multiple valuation ready",
-            "supported_methods": [
-                "PE",
-                "EV/EBITDA",
-                "EV/Revenue",
-            ],
-        }
-
-        # Keep the model instantiated so the domain dependency
-        # remains explicit even when the current implementation
-        # only exposes supported methods.
-        _ = multiples_model
-
-        # =====================================================
-        # 4. Sensitivity Analysis
-        # =====================================================
-
-        if report.dcf:
-            base_value = (
-                report.dcf.fair_value_per_share
-            )
-
-            sensitivity = SensitivityAnalysis(
-                valuation_function=(
-                    lambda growth, discount:
-                    base_value
-                    * (
-                        1
-                        + growth
-                        - discount
-                    )
-                )
-            )
-
-            report.sensitivity_analysis = (
-                sensitivity.generate_scenario(
-                    base_value,
-                )
-            )
-
-        # =====================================================
-        # 5. Deterministic Conclusion
-        # =====================================================
-
-        report.conclusion = (
-            self.generate_conclusion(
-                report,
-            )
-        )
-
-        return report
-
-    # =========================================================
-    # Deterministic Conclusion
-    # =========================================================
-
-    def generate_conclusion(
-        self,
-        report: ValuationReport,
-    ) -> str:
-        """
-        Generate deterministic valuation conclusion.
-
-        LLM synthesis is performed separately and may replace
-        the textual conclusion, but cannot modify deterministic
-        valuation calculations.
-        """
-
-        if report.dcf:
-            value = (
-                report.dcf.fair_value_per_share
-            )
-
-            return (
-                f"DCF estimated fair value is "
-                f"{value:.2f} per share. "
-                "Review valuation assumptions, "
-                "sensitivity results, and investment risks "
-                "before making an investment decision."
-            )
-
-        if report.comparable_analysis:
-            return (
-                "Comparable-company valuation is available. "
-                "Review peer selection, peer assumptions, "
-                "and relative valuation metrics before "
-                "making an investment decision."
-            )
-
-        if report.multiples_analysis:
-            return (
-                "Trading-multiple analysis is available, "
-                "but insufficient information is available "
-                "to establish a complete intrinsic valuation."
-            )
-
-        return (
-            "Insufficient valuation data available."
-        )
-
-    # =========================================================
-    # LLM Synthesis
+    # Optional LLM Synthesis
     # =========================================================
 
     async def _synthesize(
@@ -548,32 +450,20 @@ class ValuationAgent(BaseAgent):
         report: ValuationReport,
     ) -> ValuationReport:
         """
-        Optionally synthesize valuation evidence with the
-        canonical shared LLM capability.
+        Optionally improve the written conclusion.
 
-        IMPORTANT:
-
-        LLMService.generate() is treated as a capability that
-        may be synchronous or asynchronous.
-
-        The agent therefore:
-
-            1. Calls generate(prompt)
-            2. Does NOT pass unsupported context=...
-            3. Checks inspect.isawaitable()
-            4. Awaits only when necessary
-
-        Deterministic valuation calculations remain authoritative.
+        The LLM is not permitted to modify DCF, peer analysis,
+        multiples, or sensitivity values.
         """
 
-        llm = self._resolve_llm(
-            context,
-        )
+        llm = getattr(self, "llm", None)
 
         if llm is None:
-            logger.debug(
-                "No LLM configured for valuation synthesis."
-            )
+            return report
+
+        chat = getattr(llm, "chat", None)
+
+        if not callable(chat):
             return report
 
         prompt = self._build_synthesis_prompt(
@@ -581,190 +471,75 @@ class ValuationAgent(BaseAgent):
             report=report,
         )
 
-        generate = getattr(
-            llm,
-            "generate",
-            None,
-        )
-
-        if not callable(generate):
-            logger.warning(
-                "Valuation LLM does not expose generate(); "
-                "keeping deterministic conclusion."
-            )
-            return report
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are an equity research analyst. "
+                    "Write a concise, evidence-grounded valuation "
+                    "conclusion. Do not invent financial data, "
+                    "valuation figures, price targets, or assumptions. "
+                    "Do not recalculate any valuation. "
+                    "Do not introduce facts absent from the supplied data."
+                ),
+            },
+            {
+                "role": "user",
+                "content": prompt,
+            },
+        ]
 
         try:
-            # -------------------------------------------------
-            # IMPORTANT:
-            #
-            # LLMService.generate() does not accept context=...
-            # Call it with the canonical prompt argument only.
-            # -------------------------------------------------
-
-            response = generate(
-                prompt,
+            response = chat(
+                messages=messages,
+                task="chat",
+                temperature=0.1,
+                max_tokens=500,
             )
 
-            # -------------------------------------------------
-            # Support both:
-            #
-            # async def generate(...)
-            # def generate(...)
-            # -------------------------------------------------
-
-            if inspect.isawaitable(response):
-                response = await response
-
-            # -------------------------------------------------
-            # Text response
-            # -------------------------------------------------
-
-            if isinstance(
-                response,
-                str,
-            ):
-                synthesis = response.strip()
-
-                if synthesis:
-                    report.conclusion = synthesis
-
-                return report
-
-            # -------------------------------------------------
-            # Dictionary response
-            # -------------------------------------------------
-
-            if isinstance(
-                response,
-                dict,
-            ):
-                synthesis = (
-                    response.get(
-                        "conclusion",
-                    )
-                    or response.get(
-                        "summary",
-                    )
-                    or response.get(
-                        "overall_assessment",
-                    )
+            if not isinstance(response, str):
+                logger.warning(
+                    "Valuation synthesis returned an unexpected type."
                 )
-
-                if isinstance(
-                    synthesis,
-                    str,
-                ):
-                    synthesis = synthesis.strip()
-
-                    if synthesis:
-                        report.conclusion = synthesis
-
                 return report
 
-            logger.warning(
-                "Valuation LLM returned unsupported response "
-                "type=%s; keeping deterministic conclusion.",
-                type(response).__name__,
-            )
+            conclusion = response.strip()
+
+            if conclusion:
+                report.conclusion = conclusion
 
         except Exception:
             logger.exception(
-                "Valuation LLM synthesis failed; "
-                "keeping deterministic conclusion."
+                "Optional valuation LLM synthesis failed. "
+                "Keeping deterministic conclusion."
             )
 
         return report
-
-    # =========================================================
-    # LLM Resolution
-    # =========================================================
-
-    def _resolve_llm(
-        self,
-        context: AgentContext,
-    ) -> Any:
-        """
-        Resolve the canonical shared LLM capability.
-
-        AgentContext.services is canonical and should contain
-        the same AgentServices instance validated by BaseAgent.
-
-        AgentServices.llm is the preferred capability.
-        """
-
-        services = getattr(
-            context,
-            "services",
-            None,
-        )
-
-        if services is not None:
-            llm = getattr(
-                services,
-                "llm",
-                None,
-            )
-
-            if llm is not None:
-                return llm
-
-        return getattr(
-            self.services,
-            "llm",
-            None,
-        )
-
-    # =========================================================
-    # LLM Prompt
-    # =========================================================
 
     def _build_synthesis_prompt(
         self,
         context: AgentContext,
         report: ValuationReport,
     ) -> str:
-        """
-        Build the valuation synthesis prompt.
+        """Build an evidence-constrained synthesis prompt."""
 
-        The LLM receives only the deterministic valuation result.
-        """
+        data = self._report_to_data(report)
 
-        return f"""
-You are synthesizing an equity valuation analysis.
-
-Company:
-{report.company}
-
-DCF:
-{report.dcf}
-
-Comparable analysis:
-{report.comparable_analysis}
-
-Multiples analysis:
-{report.multiples_analysis}
-
-Sensitivity analysis:
-{report.sensitivity_analysis}
-
-Deterministic conclusion:
-{report.conclusion}
-
-Produce a concise investment-research valuation conclusion.
-
-Requirements:
-
-- distinguish intrinsic valuation from relative valuation
-- identify important valuation assumptions
-- mention valuation uncertainty
-- discuss sensitivity where available
-- do not invent missing financial data
-- do not create unsupported price targets
-- do not modify deterministic valuation calculations
-- clearly state when evidence is insufficient
-- distinguish calculated results from qualitative interpretation
-""".strip()
+        return (
+            "Write a concise valuation conclusion based only on "
+            "the following deterministic analysis.\n\n"
+            f"Company: {report.company}\n\n"
+            f"Valuation report: {data}\n\n"
+            "Requirements:\n"
+            "- Explain which valuation methods produced results.\n"
+            "- Identify missing analysis where relevant.\n"
+            "- Do not invent missing financial information.\n"
+            "- Do not introduce unsupported numerical values.\n"
+            "- Do not change or estimate a fair value.\n"
+            "- Do not claim an investment recommendation unless "
+            "the supplied analysis supports it.\n"
+            "- Keep the conclusion concise."
+        )
 
     # =========================================================
     # Context Helpers
@@ -774,23 +549,14 @@ Requirements:
     def _get_financial_data(
         context: AgentContext,
     ) -> Dict[str, Any]:
-        """
-        Retrieve financial evidence.
-
-        Prefer the canonical FinancialAgent result and fall back
-        to context-level financial data.
-        """
-
         return ValuationAgent._get_result_data(
             context=context,
-            agent_names=[
-                "financial",
-                "financial_agent",
-            ],
+            agent_names=["financial", "financial_agent"],
             fallback_keys=[
                 "financial",
                 "financial_analysis",
                 "financials",
+                "financial_data",
             ],
         )
 
@@ -798,19 +564,9 @@ Requirements:
     def _get_company_data(
         context: AgentContext,
     ) -> Dict[str, Any]:
-        """
-        Retrieve company evidence.
-
-        Prefer the canonical CompanyAgent result and fall back
-        to context-level company data.
-        """
-
         return ValuationAgent._get_result_data(
             context=context,
-            agent_names=[
-                "company",
-                "company_agent",
-            ],
+            agent_names=["company", "company_agent"],
             fallback_keys=[
                 "company",
                 "company_research",
@@ -821,176 +577,65 @@ Requirements:
     def _get_market_data(
         context: AgentContext,
     ) -> Dict[str, Any]:
-        """
-        Retrieve market evidence.
-
-        Prefer the canonical MarketAgent result and fall back
-        to context-level market data.
-        """
-
         return ValuationAgent._get_result_data(
             context=context,
-            agent_names=[
-                "market",
-                "market_agent",
-            ],
+            agent_names=["market", "market_agent"],
             fallback_keys=[
                 "market",
                 "market_analysis",
             ],
         )
 
-    # =========================================================
-    # Generic Result Resolution
-    # =========================================================
-
     @staticmethod
     def _get_result_data(
         context: AgentContext,
         agent_names: List[str],
-        fallback_keys: Optional[
-            List[str]
-        ] = None,
+        fallback_keys: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """
-        Resolve upstream agent output.
 
-        Preferred order:
+        agent_results = getattr(context, "agent_results", None)
 
-            AgentContext.agent_results
-                    |
-                    v
-            AgentContext helper methods
-                    |
-                    v
-            context.data
-                    |
-                    v
-            context.metadata
-
-        The method is intentionally defensive because
-        AgentContext implementations may evolve while preserving
-        the canonical execution contract.
-        """
-
-        # -----------------------------------------------------
-        # 1. Canonical AgentResult collection
-        # -----------------------------------------------------
-
-        agent_results = getattr(
-            context,
-            "agent_results",
-            None,
-        )
-
-        if isinstance(
-            agent_results,
-            dict,
-        ):
+        if isinstance(agent_results, dict):
             for agent_name in agent_names:
-                raw_result = agent_results.get(
-                    agent_name,
-                )
-
-                data = (
-                    ValuationAgent._extract_result_data(
-                        raw_result,
-                    )
+                data = ValuationAgent._extract_result_data(
+                    agent_results.get(agent_name)
                 )
 
                 if data:
                     return data
 
-        # -----------------------------------------------------
-        # 2. Context helper if available
-        # -----------------------------------------------------
+        get_result_data = getattr(context, "get_result_data", None)
 
-        get_result_data = getattr(
-            context,
-            "get_result_data",
-            None,
-        )
-
-        if callable(
-            get_result_data,
-        ):
+        if callable(get_result_data):
             for agent_name in agent_names:
                 try:
-                    result_data = get_result_data(
-                        agent_name,
-                    )
-
-                    data = (
-                        ValuationAgent._coerce_dict(
-                            result_data,
-                        )
+                    data = ValuationAgent._coerce_dict(
+                        get_result_data(agent_name)
                     )
 
                     if data:
                         return data
 
-                except (
-                    AttributeError,
-                    KeyError,
-                    TypeError,
-                ):
+                except (AttributeError, KeyError, TypeError):
                     continue
 
-        # -----------------------------------------------------
-        # 3. Context data
-        # -----------------------------------------------------
+        context_data = getattr(context, "data", None)
 
-        context_data = getattr(
-            context,
-            "data",
-            None,
-        )
-
-        if isinstance(
-            context_data,
-            dict,
-        ):
-            for key in (
-                fallback_keys or []
-            ):
-                value = context_data.get(
-                    key,
-                )
-
-                data = (
-                    ValuationAgent._coerce_dict(
-                        value,
-                    )
+        if isinstance(context_data, dict):
+            for key in fallback_keys or []:
+                data = ValuationAgent._coerce_dict(
+                    context_data.get(key)
                 )
 
                 if data:
                     return data
 
-        # -----------------------------------------------------
-        # 4. Context metadata
-        # -----------------------------------------------------
+        metadata = getattr(context, "metadata", None)
 
-        metadata = getattr(
-            context,
-            "metadata",
-            None,
-        )
-
-        if isinstance(
-            metadata,
-            dict,
-        ):
-            for key in (
-                fallback_keys or []
-            ):
-                value = metadata.get(
-                    key,
-                )
-
-                data = (
-                    ValuationAgent._coerce_dict(
-                        value,
-                    )
+        if isinstance(metadata, dict):
+            for key in fallback_keys or []:
+                data = ValuationAgent._coerce_dict(
+                    metadata.get(key)
                 )
 
                 if data:
@@ -998,69 +643,32 @@ Requirements:
 
         return {}
 
-    # =========================================================
-    # Result Extraction
-    # =========================================================
-
     @staticmethod
-    def _extract_result_data(
-        result: Any,
-    ) -> Dict[str, Any]:
-        """
-        Extract the data dictionary from an AgentResult or
-        compatible upstream result.
-        """
+    def _extract_result_data(result: Any) -> Dict[str, Any]:
 
         if result is None:
             return {}
 
-        # AgentResult.data
-        data = getattr(
-            result,
-            "data",
-            None,
-        )
+        data = getattr(result, "data", None)
 
-        if isinstance(
-            data,
-            dict,
-        ):
+        if isinstance(data, dict):
             return data
 
-        # Raw dictionary
-        if isinstance(
-            result,
-            dict,
-        ):
-            nested_data = result.get(
-                "data",
-            )
+        if isinstance(result, dict):
+            nested_data = result.get("data")
 
-            if isinstance(
-                nested_data,
-                dict,
-            ):
+            if isinstance(nested_data, dict):
                 return nested_data
 
             return result
 
-        # Pydantic/domain object
-        model_dump = getattr(
-            result,
-            "model_dump",
-            None,
-        )
+        model_dump = getattr(result, "model_dump", None)
 
-        if callable(
-            model_dump,
-        ):
+        if callable(model_dump):
             try:
                 dumped = model_dump()
 
-                if isinstance(
-                    dumped,
-                    dict,
-                ):
+                if isinstance(dumped, dict):
                     return dumped
 
             except Exception:
@@ -1068,102 +676,50 @@ Requirements:
 
         return {}
 
-    # =========================================================
-    # Context Data Helper
-    # =========================================================
-
     @staticmethod
     def _get_context_data(
         context: AgentContext,
         key: str,
     ) -> Dict[str, Any]:
-        """
-        Retrieve a named data section from AgentContext.
-        """
 
-        # -----------------------------------------------------
-        # Preferred context helper
-        # -----------------------------------------------------
+        get_data = getattr(context, "get_data", None)
 
-        get_data = getattr(
-            context,
-            "get_data",
-            None,
-        )
-
-        if callable(
-            get_data,
-        ):
+        if callable(get_data):
             try:
-                data = get_data(
-                    key,
-                )
+                data = get_data(key)
 
-                if isinstance(
-                    data,
-                    dict,
-                ):
+                if isinstance(data, dict):
                     return data
 
-            except (
-                AttributeError,
-                KeyError,
-                TypeError,
-            ):
+            except (AttributeError, KeyError, TypeError):
                 pass
 
-        # -----------------------------------------------------
-        # context.data
-        # -----------------------------------------------------
+        context_data = getattr(context, "data", None)
 
-        context_data = getattr(
-            context,
-            "data",
-            None,
-        )
+        if isinstance(context_data, dict):
+            data = context_data.get(key)
 
-        if isinstance(
-            context_data,
-            dict,
-        ):
-            data = context_data.get(
-                key,
-            )
-
-            if isinstance(
-                data,
-                dict,
-            ):
+            if isinstance(data, dict):
                 return data
 
-        # -----------------------------------------------------
-        # context.metadata
-        # -----------------------------------------------------
+            if isinstance(data, list):
+                return {"peers": data}
 
-        metadata = getattr(
-            context,
-            "metadata",
-            None,
-        )
+        metadata = getattr(context, "metadata", None)
 
-        if isinstance(
-            metadata,
-            dict,
-        ):
-            data = metadata.get(
-                key,
-            )
+        if isinstance(metadata, dict):
+            data = metadata.get(key)
 
-            if isinstance(
-                data,
-                dict,
-            ):
+            if isinstance(data, dict):
                 return data
+
+            if isinstance(data, list):
+                return {"peers": data}
 
         return {}
 
     # =========================================================
-    # Value Resolution
+    # Value Helpers
     # =========================================================
 
     @staticmethod
@@ -1171,54 +727,45 @@ Requirements:
         data: Dict[str, Any],
         *keys: str,
     ) -> Any:
-        """
-        Return the first non-None value for the supplied keys.
-        """
 
-        if not isinstance(
-            data,
-            dict,
-        ):
+        if not isinstance(data, dict):
             return None
 
         for key in keys:
-            value = data.get(
-                key,
-            )
+            value = data.get(key)
 
             if value is not None:
                 return value
 
         return None
 
+    @staticmethod
+    def _finite_float(value: Any) -> Optional[float]:
+        """Convert a value to a finite float without accepting booleans."""
+
+        if value is None or isinstance(value, bool):
+            return None
+
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+        return number if math.isfinite(number) else None
+
     # =========================================================
     # Company Identity
     # =========================================================
 
     @staticmethod
-    def _company_name(
-        context: AgentContext,
-    ) -> str:
-        """
-        Resolve company name from canonical context identity.
-        """
+    def _company_name(context: AgentContext) -> str:
 
-        company = getattr(
-            context,
-            "company",
-            None,
-        )
+        company = getattr(context, "company", None)
 
-        if isinstance(
-            company,
-            str,
-        ) and company.strip():
+        if isinstance(company, str) and company.strip():
             return company.strip()
 
-        if isinstance(
-            company,
-            dict,
-        ):
+        if isinstance(company, dict):
             name = (
                 company.get("name")
                 or company.get("company_name")
@@ -1226,20 +773,12 @@ Requirements:
             )
 
             if name:
-                return str(
-                    name,
-                )
+                return str(name)
 
-        company_name = getattr(
-            context,
-            "company_name",
-            None,
-        )
+        company_name = getattr(context, "company_name", None)
 
         if company_name:
-            return str(
-                company_name,
-            )
+            return str(company_name)
 
         return "Unknown Company"
 
@@ -1252,53 +791,147 @@ Requirements:
         peers: Any,
     ) -> List[ComparableCompany]:
         """
-        Normalize peer data into ComparableCompany objects.
+        Normalize and validate comparable-company records.
+
+        Required fields:
+            name, ticker, market_cap, revenue, earnings
+
+        Dictionary inputs:
+            Invalid required fields reject the peer.
+            Invalid optional multiples become None.
+
+        ComparableCompany inputs:
+            Invalid required fields reject the peer.
+            Supplied invalid optional multiples reject the peer.
+
+        Boolean, NaN, and infinite numeric values are rejected.
         """
 
-        if isinstance(
-            peers,
-            dict,
-        ):
-            peers = [
-                peers,
-            ]
+        if isinstance(peers, dict):
+            peers = [peers]
 
-        if not isinstance(
-            peers,
-            list,
-        ):
+        if not isinstance(peers, (list, tuple)):
             return []
 
-        normalized: List[
-            ComparableCompany
-        ] = []
+        normalized: List[ComparableCompany] = []
+
+        required_fields = (
+            "market_cap",
+            "revenue",
+            "earnings",
+        )
+
+        optional_fields = (
+            "ev_revenue",
+            "ev_ebitda",
+            "pe_ratio",
+        )
 
         for peer in peers:
-            if isinstance(
-                peer,
-                ComparableCompany,
-            ):
-                normalized.append(
-                    peer,
+            is_model = isinstance(peer, ComparableCompany)
+
+            if is_model:
+                source = {
+                    "name": peer.name,
+                    "ticker": peer.ticker,
+                    "market_cap": peer.market_cap,
+                    "revenue": peer.revenue,
+                    "earnings": peer.earnings,
+                    "ev_revenue": peer.ev_revenue,
+                    "ev_ebitda": peer.ev_ebitda,
+                    "pe_ratio": peer.pe_ratio,
+                }
+
+            elif isinstance(peer, dict):
+                source = peer
+
+            else:
+                logger.warning(
+                    "Skipping comparable record with unsupported type."
                 )
                 continue
 
-            if isinstance(
-                peer,
-                dict,
+            # Validate company identity.
+            name = source.get("name")
+            ticker = source.get("ticker")
+
+            if (
+                not isinstance(name, str)
+                or not name.strip()
+                or not isinstance(ticker, str)
+                or not ticker.strip()
             ):
-                try:
-                    normalized.append(
-                        ComparableCompany(
-                            **peer,
-                        )
+                logger.warning(
+                    "Skipping comparable record with invalid identity."
+                )
+                continue
+
+            # Validate required financial metrics.
+            required_values: Dict[str, float] = {}
+            invalid_required = False
+
+            for field in required_fields:
+                value = ValuationAgent._finite_float(
+                    source.get(field)
+                )
+
+                if value is None:
+                    invalid_required = True
+                    break
+
+                required_values[field] = value
+
+            if invalid_required:
+                logger.warning(
+                    "Skipping comparable record with invalid required metrics."
+                )
+                continue
+
+            # Validate optional valuation multiples.
+            optional_values: Dict[str, Optional[float]] = {}
+            invalid_existing_model = False
+
+            for field in optional_fields:
+                original_value = source.get(field)
+
+                value = ValuationAgent._finite_float(
+                    original_value
+                )
+
+                if (
+                    is_model
+                    and original_value is not None
+                    and value is None
+                ):
+                    invalid_existing_model = True
+                    break
+
+                optional_values[field] = value
+
+            if invalid_existing_model:
+                logger.warning(
+                    "Skipping ComparableCompany with invalid optional multiples."
+                )
+                continue
+
+            try:
+                normalized.append(
+                    ComparableCompany(
+                        name=name.strip(),
+                        ticker=ticker.strip(),
+                        market_cap=required_values["market_cap"],
+                        revenue=required_values["revenue"],
+                        earnings=required_values["earnings"],
+                        ev_revenue=optional_values["ev_revenue"],
+                        ev_ebitda=optional_values["ev_ebitda"],
+                        pe_ratio=optional_values["pe_ratio"],
                     )
-                except Exception:
-                    logger.warning(
-                        "Unable to normalize comparable "
-                        "company: %s",
-                        peer,
-                    )
+                )
+
+            except (TypeError, ValueError, OverflowError):
+                logger.exception(
+                    "Unable to construct comparable-company record."
+                )
 
         return normalized
 
@@ -1310,48 +943,20 @@ Requirements:
     def _valuation_methods(
         report: ValuationReport,
     ) -> List[str]:
-        """
-        Return the valuation methods actually represented
-        in the report.
-        """
 
-        methods: List[str] = []
+        methods = []
 
-        if getattr(
-            report,
-            "dcf",
-            None,
-        ):
-            methods.append(
-                "DCF",
-            )
+        if report.dcf is not None:
+            methods.append("DCF")
 
-        if getattr(
-            report,
-            "comparable_analysis",
-            None,
-        ):
-            methods.append(
-                "Comparable Companies",
-            )
+        if report.comparable_analysis:
+            methods.append("Comparable Companies")
 
-        if getattr(
-            report,
-            "multiples_analysis",
-            None,
-        ):
-            methods.append(
-                "Trading Multiples",
-            )
+        if report.multiples_analysis:
+            methods.append("Trading Multiples")
 
-        if getattr(
-            report,
-            "sensitivity_analysis",
-            None,
-        ):
-            methods.append(
-                "Sensitivity Analysis",
-            )
+        if report.sensitivity_analysis:
+            methods.append("Sensitivity Analysis")
 
         return methods
 
@@ -1364,170 +969,151 @@ Requirements:
         report: ValuationReport,
     ) -> Dict[str, Any]:
         """
-        Convert ValuationReport into the serializable
-        AgentResult.data payload.
+        Convert report and nested domain objects into JSON-safe data.
 
-        Pydantic models are preferred when available.
+        Dataclasses become dictionaries.
+        NaN and infinity become None.
         """
 
-        model_dump = getattr(
-            report,
-            "model_dump",
-            None,
-        )
+        def make_json_safe(value: Any) -> Any:
 
-        if callable(
-            model_dump,
-        ):
-            try:
+            if value is None:
+                return None
+
+            if isinstance(value, bool):
+                return value
+
+            if isinstance(value, (int, float)):
+                return value if math.isfinite(value) else None
+
+            if isinstance(value, dict):
+                return {
+                    str(key): make_json_safe(item)
+                    for key, item in value.items()
+                }
+
+            if isinstance(value, (list, tuple, set)):
+                return [
+                    make_json_safe(item)
+                    for item in value
+                ]
+
+            if is_dataclass(value) and not isinstance(value, type):
+                return make_json_safe(asdict(value))
+
+            model_dump = getattr(value, "model_dump", None)
+
+            if callable(model_dump):
+                try:
+                    dumped = model_dump()
+
+                    if isinstance(dumped, dict):
+                        return make_json_safe(dumped)
+
+                except Exception:
+                    logger.exception(
+                        "Nested model serialization failed."
+                    )
+
+            dict_method = getattr(value, "dict", None)
+
+            if callable(dict_method):
+                try:
+                    dumped = dict_method()
+
+                    if isinstance(dumped, dict):
+                        return make_json_safe(dumped)
+
+                except Exception:
+                    logger.exception(
+                        "Nested model dict serialization failed."
+                    )
+
+            isoformat = getattr(value, "isoformat", None)
+
+            if callable(isoformat):
+                try:
+                    return isoformat()
+                except Exception:
+                    pass
+
+            return str(value)
+
+        if is_dataclass(report) and not isinstance(report, type):
+            data = asdict(report)
+        else:
+            model_dump = getattr(report, "model_dump", None)
+
+            if callable(model_dump):
                 data = model_dump()
+            else:
+                data = {
+                    "company": getattr(report, "company", None),
+                    "dcf": getattr(report, "dcf", None),
+                    "comparable_analysis": getattr(
+                        report, "comparable_analysis", None
+                    ),
+                    "multiples_analysis": getattr(
+                        report, "multiples_analysis", None
+                    ),
+                    "sensitivity_analysis": getattr(
+                        report, "sensitivity_analysis", None
+                    ),
+                    "conclusion": getattr(report, "conclusion", None),
+                }
 
-                if isinstance(
-                    data,
-                    dict,
-                ):
-                    return data
+        safe_data = make_json_safe(data)
 
-            except Exception:
-                logger.exception(
-                    "Failed to serialize ValuationReport "
-                    "using model_dump()."
-                )
+        if not isinstance(safe_data, dict):
+            raise TypeError(
+                "ValuationReport serialization did not produce a dictionary."
+            )
 
-        dict_method = getattr(
-            report,
-            "dict",
-            None,
-        )
-
-        if callable(
-            dict_method,
-        ):
-            try:
-                data = dict_method()
-
-                if isinstance(
-                    data,
-                    dict,
-                ):
-                    return data
-
-            except Exception:
-                logger.exception(
-                    "Failed to serialize ValuationReport "
-                    "using dict()."
-                )
-
-        return {
-            "company": getattr(
-                report,
-                "company",
-                None,
-            ),
-            "dcf": getattr(
-                report,
-                "dcf",
-                None,
-            ),
-            "comparable_analysis": getattr(
-                report,
-                "comparable_analysis",
-                None,
-            ),
-            "multiples_analysis": getattr(
-                report,
-                "multiples_analysis",
-                None,
-            ),
-            "sensitivity_analysis": getattr(
-                report,
-                "sensitivity_analysis",
-                None,
-            ),
-            "conclusion": getattr(
-                report,
-                "conclusion",
-                None,
-            ),
-        }
+        return safe_data
 
     # =========================================================
     # Dictionary Coercion
     # =========================================================
 
     @staticmethod
-    def _coerce_dict(
-        value: Any,
-    ) -> Dict[str, Any]:
-        """
-        Convert supported result/data objects into dictionaries.
-        """
+    def _coerce_dict(value: Any) -> Dict[str, Any]:
 
         if value is None:
             return {}
 
-        if isinstance(
-            value,
-            dict,
-        ):
+        if isinstance(value, dict):
             return value
 
-        # AgentResult-like object
-        data = getattr(
-            value,
-            "data",
-            None,
-        )
+        data = getattr(value, "data", None)
 
-        if isinstance(
-            data,
-            dict,
-        ):
+        if isinstance(data, dict):
             return data
 
-        # Pydantic v2
-        model_dump = getattr(
-            value,
-            "model_dump",
-            None,
-        )
+        if is_dataclass(value) and not isinstance(value, type):
+            return asdict(value)
 
-        if callable(
-            model_dump,
-        ):
+        model_dump = getattr(value, "model_dump", None)
+
+        if callable(model_dump):
             try:
                 dumped = model_dump()
 
-                if isinstance(
-                    dumped,
-                    dict,
-                ):
+                if isinstance(dumped, dict):
                     return dumped
 
             except Exception:
                 pass
 
-        # Pydantic v1 / legacy objects
-        dict_method = getattr(
-            value,
-            "dict",
-            None,
-        )
+        dict_method = getattr(value, "dict", None)
 
-        if callable(
-            dict_method,
-        ):
+        if callable(dict_method):
             try:
                 dumped = dict_method()
 
-                if isinstance(
-                    dumped,
-                    dict,
-                ):
+                if isinstance(dumped, dict):
                     return dumped
 
             except Exception:
                 pass
 
         return {}
-

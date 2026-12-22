@@ -187,6 +187,17 @@ export interface ResearchResult {
 
   insights: ResearchInsight[];
 
+  /**
+   * Original backend agent execution records.
+   * Kept raw so nested outputs and metadata are not discarded.
+   */
+  agentResults?: unknown[];
+
+  /**
+   * Original backend citation records, including verification details.
+   */
+  citations?: unknown[];
+
   report: ResearchReport;
 
   createdAt: string | null;

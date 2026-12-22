@@ -151,6 +151,9 @@ class YahooFinancialTool(BaseTool):
             "enterprise_value": info.get(
                 "enterpriseValue"
             ),
+            "shares_outstanding": info.get(
+                "sharesOutstanding"
+            ),
             "trailing_pe": info.get(
                 "trailingPE"
             ),

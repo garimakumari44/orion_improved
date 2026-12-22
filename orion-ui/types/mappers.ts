@@ -3443,6 +3443,17 @@ export function mapApiResearchResult(
 
     insights,
 
+    agentResults:
+      api.agent_results ??
+      api.executions ??
+      api.results ??
+      [],
+
+    citations:
+      api.citations ??
+      api.sources ??
+      [],
+
     report,
 
     createdAt:

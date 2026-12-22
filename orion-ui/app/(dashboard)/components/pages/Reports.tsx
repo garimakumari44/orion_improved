@@ -16,6 +16,9 @@ Divider,
 } from "../../components/ui";
 
 import reportsApi from "@/lib/api/reportsApi";
+import { getResearch } from "@/lib/api/research";
+import type { ApiResearchResult } from "@/types/api";
+import { ReportDetail } from "./ReportDetail";
 
 import type { SavedReport } from "@/types/report";
 import { normalizeRecommendation } from "@/models/company";
@@ -62,6 +65,15 @@ useState<string | null>(null);
 
 const [removingId, setRemovingId] =
 useState<string | null>(null);
+
+const [selectedReport, setSelectedReport] =
+useState<{
+  result: ApiResearchResult;
+  title: string;
+} | null>(null);
+
+const [detailLoading, setDetailLoading] =
+useState(false);
 
 useEffect(() => {
 let cancelled = false;
@@ -239,6 +251,59 @@ document.body.removeChild(
 );
 
 
+}
+
+async function handleViewReport(
+  event: React.MouseEvent<HTMLButtonElement>,
+  report: SavedReport,
+) {
+  event.stopPropagation();
+
+  const researchId = getResearchId(report);
+
+  if (!researchId) {
+    setError("This report has no linked research record.");
+    return;
+  }
+
+  try {
+    setError(null);
+    setDetailLoading(true);
+
+    const result = await getResearch(researchId);
+
+    setSelectedReport({
+      result,
+      title: report.companyName ?? report.title ?? "Research Report",
+    });
+  } catch (err) {
+    setError(
+      err instanceof Error
+        ? err.message
+        : "Failed to load the saved report.",
+    );
+  } finally {
+    setDetailLoading(false);
+  }
+}
+
+if (detailLoading) {
+  return (
+    <div className="h-full flex items-center justify-center gap-3 text-text-secondary">
+      <Loader2 className="w-5 h-5 animate-spin" />
+      <span>Loading saved report...</span>
+    </div>
+  );
+}
+
+if (selectedReport) {
+  return (
+    <ReportDetail
+      result={selectedReport.result}
+      reportTitle={selectedReport.title}
+      onBack={() => setSelectedReport(null)}
+    />
+  );
 }
 
 return ( <div className="h-full overflow-y-auto"> <div className="max-w-4xl mx-auto px-8 py-8 animate-fade-in">
@@ -426,6 +491,20 @@ return ( <div className="h-full overflow-y-auto"> <div className="max-w-4xl mx-a
                     <RecommendationBadge
   value={normalizeRecommendation(report.recommendation)}
 />
+                  )}
+
+                  {/* View saved report */}
+                  {canOpen && (
+                    <button
+                      type="button"
+                      onClick={(event) => handleViewReport(event, report)}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-text-secondary border border-border rounded-md hover:bg-bg-elevated hover:text-text-primary transition-colors shrink-0"
+                      aria-label={`View ${company} report`}
+                      title="View saved report"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>View Report</span>
+                    </button>
                   )}
 
                   {/* Download */}

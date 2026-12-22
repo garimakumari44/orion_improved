@@ -224,54 +224,26 @@ try {
 }
 
 function handleSelect(
-item: LibraryItem,
+  item: LibraryItem,
 ) {
-setError(null);
+  setError(null);
 
+  const researchId = getResearchId(item);
 
-const researchId =
-  getResearchId(item);
+  if (!researchId) {
+    console.error(
+      "Cannot open library item: missing research ID.",
+      item,
+    );
 
-/*
- * Research workspace navigation must
- * use the research ID.
- *
- * Legacy library records may not have
- * researchId, so fall back to companyId
- * and finally item.id.
- */
-const destination =
-  researchId ??
-  item.companyId ??
-  item.id;
+    setError(
+      "This saved item has no linked research record and cannot be opened.",
+    );
 
-if (
-  !destination ||
-  destination === "undefined" ||
-  destination === "null"
-) {
-  console.error(
-    "Cannot open library item: missing destination.",
-    item,
-  );
+    return;
+  }
 
-  setError(
-    "This saved research is missing its research ID and cannot be opened.",
-  );
-
-  return;
-}
-
-console.log(
-  "Opening library research workspace:",
-  destination,
-);
-
-onSelectCompany(
-  String(destination),
-);
-
-
+  onSelectCompany(researchId);
 }
 
 function handleArrowClick(
@@ -594,11 +566,7 @@ return ( <div className="h-full overflow-y-auto"> <div className="max-w-5xl mx-a
                             item,
                           )
                         }
-                        disabled={
-                          !researchId &&
-                          !item.companyId &&
-                          !item.id
-                        }
+                        disabled={!researchId}
                         className="p-1.5 rounded-md text-text-faint hover:text-text-primary hover:bg-bg-elevated focus:outline-none focus:ring-2 focus:ring-primary transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                         aria-label={`Open ${name} research workspace`}
                         title="Open research workspace"
