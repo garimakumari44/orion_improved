@@ -1,52 +1,75 @@
 import pytest
 
-from app.orchestration.orchestration_service import OrchestrationService
-from app.orchestration.tool_selector import ToolSelector
-from app.orchestration.tool_executor import ToolExecutor
+from app.orchestration.capability import Capability
+from app.orchestration.fallback_manager import FallbackManager
 from app.orchestration.health_monitor import HealthMonitor
+from app.orchestration.orchestration_service import OrchestrationService
 from app.orchestration.policies import PolicyEngine
 from app.orchestration.retry_manager import RetryManager
-from app.orchestration.fallback_manager import FallbackManager
-from app.orchestration.capability import Capability
-from tests.helpers.fake_tool  import FakeTool
+from app.orchestration.tool_executor import ToolExecutor
+from app.orchestration.tool_selector import ToolSelector
+from tests.helpers.fake_tool import FakeTool
 
 
 @pytest.mark.asyncio
 async def test_fallback_after_retry_exhaustion(tool_registry):
-
-    failing_tool = FakeTool(
+    primary = FakeTool(
         name="primary",
+        priority=10,
         should_fail=True,
+        capabilities=[Capability.WEB_SEARCH],
     )
 
-    fallback_tool = FakeTool(
+    fallback = FakeTool(
         name="fallback",
+        priority=5,
         should_fail=False,
+        capabilities=[Capability.WEB_SEARCH],
     )
 
-    tool_registry.register(failing_tool)
-    tool_registry.register(fallback_tool)
-
-    fallback_manager = FallbackManager(tool_registry)
-
-    fallback_manager.register(
-        "primary",
-        ["fallback"],
-    )
+    tool_registry.register(primary)
+    tool_registry.register(fallback)
 
     service = OrchestrationService(
         registry=tool_registry,
         selector=ToolSelector(tool_registry),
-        executor=ToolExecutor(max_retries=0),
         health_monitor=HealthMonitor(),
         policy_engine=PolicyEngine(),
-        retry_manager=RetryManager(max_retries=1, initial_delay=0),
-        fallback_manager=fallback_manager,
     )
 
-    result = await service.execute(
-        Capability.WEB_SEARCH
+    executor = ToolExecutor(max_retries=0)
+    retry_manager = RetryManager(
+        max_retries=1,
+        initial_delay=0,
     )
 
-    assert result.success is True
-    assert result.tool_name == "fallback"
+    fallback_manager = FallbackManager(tool_registry)
+    fallback_manager.register("primary", ["fallback"])
+
+    selected = service.select_tool(Capability.WEB_SEARCH)
+    assert selected.name == "primary"
+
+    retry_result = await retry_manager.run(
+        executor.execute,
+        selected,
+    )
+
+    assert retry_result.success is False
+    assert retry_result.attempts == 2
+    assert retry_result.output.success is False
+    assert retry_result.output.tool_name == "primary"
+
+    fallback_tool = fallback_manager.get_next_tool(
+        failed_tool="primary",
+        attempted_tools=["primary"],
+        capability=Capability.WEB_SEARCH,
+    )
+
+    assert fallback_tool is not None
+    assert fallback_tool.name == "fallback"
+
+    final_result = await executor.execute(fallback_tool)
+
+    assert final_result.success is True
+    assert final_result.tool_name == "fallback"
+    assert final_result.data == {"message": "success"}

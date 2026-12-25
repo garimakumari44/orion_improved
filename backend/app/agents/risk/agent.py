@@ -374,16 +374,39 @@ class RiskAgent(BaseAgent):
         )
 
         # --------------------------------------------------------------
-        # Deterministic scoring
+        # Analysis coverage and deterministic scoring
         # --------------------------------------------------------------
 
-        risk_score = self.calculate_risk_score(
-            risks
+        configured_analyzers = [
+            name
+            for name, analyzer in (
+                ("financial", self.financial_analyzer),
+                ("operational", self.operational_analyzer),
+                ("regulatory", self.regulatory_analyzer),
+            )
+            if analyzer is not None
+        ]
+
+        analysis_status = (
+            "completed"
+            if configured_analyzers
+            else "insufficient_evidence"
         )
 
-        overall_risk = self.calculate_overall_risk(
-            risk_score
-        )
+        if configured_analyzers:
+            risk_score = (
+                self.calculate_risk_score(risks)
+                if risks
+                else None
+            )
+            overall_risk = (
+                self.calculate_overall_risk(risk_score)
+                if risk_score is not None
+                else "unknown"
+            )
+        else:
+            risk_score = None
+            overall_risk = "unknown"
 
         company_name = (
             company.get("name")
@@ -406,6 +429,8 @@ class RiskAgent(BaseAgent):
                 "risk_scale": "1-5",
                 "risk_count": len(risks),
                 "has_scenarios": scenarios is not None,
+                "analysis_status": analysis_status,
+                "configured_analyzers": configured_analyzers,
             },
         )
 
@@ -515,7 +540,7 @@ class RiskAgent(BaseAgent):
             "agent_results"
         )
 
-        if isinstance(upstream, dict):
+        if isinstance(upstream, (dict, list)):
             evidence["agent_results"] = upstream
 
         for key in (
@@ -681,61 +706,36 @@ class RiskAgent(BaseAgent):
         context: AgentContext,
         evidence: dict[str, Any],
     ) -> Any:
-
-        analyze = getattr(
-            analyzer,
-            "analyze",
-            None,
-        )
+        analyze = getattr(analyzer, "analyze", None)
 
         if not callable(analyze):
             raise AttributeError(
-                f"Risk analyzer "
-                f"{type(analyzer).__name__} "
+                f"Risk analyzer {type(analyzer).__name__} "
                 "does not expose analyze()."
             )
 
-        # Modern signature
-        try:
+        signature = inspect.signature(analyze)
+        candidates = (
+            ((), {"company": company, "context": context, "evidence": evidence}),
+            ((company, context, evidence), {}),
+            ((company,), {}),
+        )
 
-            value = analyze(
-                company=company,
-                context=context,
-                evidence=evidence,
-            )
+        for args, kwargs in candidates:
+            try:
+                signature.bind(*args, **kwargs)
+            except TypeError:
+                continue
 
+            value = analyze(*args, **kwargs)
             if inspect.isawaitable(value):
                 return await value
-
             return value
 
-        except TypeError:
-            pass
-
-        # Positional signature
-        try:
-
-            value = analyze(
-                company,
-                context,
-                evidence,
-            )
-
-            if inspect.isawaitable(value):
-                return await value
-
-            return value
-
-        except TypeError:
-            pass
-
-        # Legacy signature
-        value = analyze(company)
-
-        if inspect.isawaitable(value):
-            return await value
-
-        return value
+        raise TypeError(
+            f"Unsupported analyze() signature for "
+            f"{type(analyzer).__name__}: {signature}"
+        )
 
     # =====================================================================
     # Scenario execution
@@ -747,59 +747,38 @@ class RiskAgent(BaseAgent):
         context: AgentContext,
         evidence: dict[str, Any],
     ) -> Any:
-
         if self.scenario_engine is None:
             return None
 
-        run = getattr(
-            self.scenario_engine,
-            "run",
-            None,
-        )
+        run = getattr(self.scenario_engine, "run", None)
 
         if not callable(run):
             raise AttributeError(
                 "ScenarioEngine does not expose run()."
             )
 
-        try:
+        signature = inspect.signature(run)
+        candidates = (
+            ((), {"company": company, "context": context, "evidence": evidence}),
+            ((company, context, evidence), {}),
+            ((company,), {}),
+        )
 
-            value = run(
-                company=company,
-                context=context,
-                evidence=evidence,
-            )
+        for args, kwargs in candidates:
+            try:
+                signature.bind(*args, **kwargs)
+            except TypeError:
+                continue
 
+            value = run(*args, **kwargs)
             if inspect.isawaitable(value):
                 return await value
-
             return value
 
-        except TypeError:
-            pass
-
-        try:
-
-            value = run(
-                company,
-                context,
-                evidence,
-            )
-
-            if inspect.isawaitable(value):
-                return await value
-
-            return value
-
-        except TypeError:
-            pass
-
-        value = run(company)
-
-        if inspect.isawaitable(value):
-            return await value
-
-        return value
+        raise TypeError(
+            f"Unsupported run() signature for "
+            f"{type(self.scenario_engine).__name__}: {signature}"
+        )
 
     # =====================================================================
     # Risk normalization

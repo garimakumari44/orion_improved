@@ -1,9 +1,9 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import logging
 from typing import Dict, List, Optional
 
-from app.tools.base_tool import BaseTool
+from app.tools.base.base_tool import BaseTool
 
 from .capability import Capability
 from .tool_registry import ToolRegistry
@@ -143,27 +143,42 @@ class FallbackManager:
 
 
 
-            # Capability check
-            if not tool.supports(capability):
+            # Capability check.
+            # Support both legacy tools and canonical BaseTool metadata.
+            supports = getattr(tool, "supports", None)
 
+            if callable(supports):
+                capability_supported = bool(supports(capability))
+            else:
+                capabilities = getattr(tool, "capabilities", ())
+                capability_supported = capability in (capabilities or ())
+
+            if not capability_supported:
                 logger.warning(
                     "Fallback '%s' does not support capability %s",
                     candidate_name,
                     capability,
                 )
-
                 continue
 
+            # Availability check.
+            # Legacy tools expose is_available(); canonical tools expose
+            # enabled/healthy metadata and are health-checked upstream.
+            is_available = getattr(tool, "is_available", None)
 
+            if callable(is_available):
+                available = bool(is_available())
+            else:
+                available = (
+                    getattr(tool, "enabled", True) is not False
+                    and getattr(tool, "healthy", True) is not False
+                )
 
-            # Availability check
-            if not tool.is_available():
-
+            if not available:
                 logger.warning(
                     "Fallback '%s' is unavailable",
                     candidate_name,
                 )
-
                 continue
 
 

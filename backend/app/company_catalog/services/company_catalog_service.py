@@ -419,7 +419,12 @@ class CompanyCatalogService:
 
         for field, value in profile.items():
 
-            if self._has_value(value):
+            # Profile enrichment is supplementary. Never overwrite
+            # an existing value from the original provider search result.
+            if (
+                self._has_value(value)
+                and not self._has_value(enriched.get(field))
+            ):
                 enriched[field] = value
 
         return enriched

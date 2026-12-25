@@ -1,35 +1,20 @@
 import pytest
 
+from app.orchestration.capability import Capability
+from app.orchestration.health_monitor import HealthMonitor
 from app.orchestration.orchestration_service import OrchestrationService
+from app.orchestration.policies import PolicyEngine
+from app.orchestration.tool_executor import ToolExecutor
 from app.orchestration.tool_registry import ToolRegistry
 from app.orchestration.tool_selector import ToolSelector
-from app.orchestration.tool_executor import ToolExecutor
-from app.orchestration.health_monitor import HealthMonitor
-from app.orchestration.policies import PolicyEngine
-from app.orchestration.capability import Capability
-
-from tests.helpers.fake_tool  import FakeTool
+from tests.helpers.fake_tool import FakeTool
 
 
 @pytest.mark.asyncio
 async def test_successful_tool_execution():
-    """
-    End-to-end integration test.
-
-    Registry
-        ↓
-    Health Check
-        ↓
-    Policy Check
-        ↓
-    Tool Selection
-        ↓
-    Tool Execution
-    """
-
     registry = ToolRegistry()
 
-    tool =  FakeTool(
+    tool = FakeTool(
         name="search_tool",
         priority=10,
         enabled=True,
@@ -39,25 +24,23 @@ async def test_successful_tool_execution():
 
     registry.register(tool)
 
-    selector = ToolSelector(registry)
-    executor = ToolExecutor()
-
-    health_monitor = HealthMonitor()
-    policy_engine = PolicyEngine()
-
     service = OrchestrationService(
         registry=registry,
-        selector=selector,
-        executor=executor,
-        health_monitor=health_monitor,
-        policy_engine=policy_engine,
+        selector=ToolSelector(registry),
+        health_monitor=HealthMonitor(),
+        policy_engine=PolicyEngine(),
     )
 
-    result = await service.execute(
-        Capability.WEB_SEARCH,
+    selected = service.select_tool(Capability.WEB_SEARCH)
+
+    result = await ToolExecutor().execute(
+        selected,
         query="OpenAI",
     )
 
-    assert result == {
-        "message": "success"
-    }
+    assert selected.name == "search_tool"
+    assert result.success is True
+    assert result.tool_name == "search_tool"
+    assert result.data == {"message": "success"}
+    assert result.error is None
+    assert result.latency >= 0

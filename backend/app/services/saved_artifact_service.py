@@ -42,6 +42,7 @@ class SavedArtifactService:
     async def create(
         self,
         payload: SavedArtifactCreate,
+        user_id: int,
     ) -> SavedArtifact:
         """
         Create a saved artifact for an existing research workspace.
@@ -57,7 +58,8 @@ class SavedArtifactService:
         # -----------------------------------------------------
 
         research_query = select(Research.id).where(
-            Research.id == payload.research_id
+            Research.id == payload.research_id,
+            Research.user_id == user_id,
         )
 
         research_result = await self.db.execute(
@@ -105,6 +107,7 @@ class SavedArtifactService:
 
     async def list(
         self,
+        user_id: int,
         destination: SaveDestination | None = None,
         research_id: UUID | None = None,
     ) -> tuple[list[SavedArtifact], int]:
@@ -118,7 +121,11 @@ class SavedArtifactService:
         # Main query
         # -----------------------------------------------------
 
-        query = select(SavedArtifact)
+        query = (
+            select(SavedArtifact)
+            .join(Research, SavedArtifact.research_id == Research.id)
+            .where(Research.user_id == user_id)
+        )
 
         if destination is not None:
             destination = SaveDestination(
@@ -148,8 +155,10 @@ class SavedArtifactService:
         # Count query
         # -----------------------------------------------------
 
-        count_query = select(
-            func.count(SavedArtifact.id)
+        count_query = (
+            select(func.count(SavedArtifact.id))
+            .join(Research, SavedArtifact.research_id == Research.id)
+            .where(Research.user_id == user_id)
         )
 
         if destination is not None:
@@ -177,13 +186,19 @@ class SavedArtifactService:
     async def get(
         self,
         artifact_id: UUID,
+        user_id: int,
     ) -> SavedArtifact | None:
         """
         Get a saved artifact by UUID.
         """
 
-        query = select(SavedArtifact).where(
-            SavedArtifact.id == artifact_id
+        query = (
+            select(SavedArtifact)
+            .join(Research, SavedArtifact.research_id == Research.id)
+            .where(
+                SavedArtifact.id == artifact_id,
+                Research.user_id == user_id,
+            )
         )
 
         result = await self.db.execute(query)
@@ -197,6 +212,7 @@ class SavedArtifactService:
     async def delete(
         self,
         artifact_id: UUID,
+        user_id: int,
     ) -> bool:
         """
         Delete a saved artifact by UUID.
@@ -210,7 +226,12 @@ class SavedArtifactService:
 
         result = await self.db.execute(
             delete(SavedArtifact).where(
-                SavedArtifact.id == artifact_id
+                SavedArtifact.id == artifact_id,
+                SavedArtifact.research_id.in_(
+                    select(Research.id).where(
+                        Research.user_id == user_id
+                    )
+                ),
             )
         )
 

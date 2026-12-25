@@ -1,11 +1,11 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import logging
 from typing import Any
 
 from app.execution.models.task_result import TaskResult
 from app.planning.models.task_node import TaskNode
-from app.tools.base_tool import BaseTool
+from app.tools.base.base_tool import BaseTool
 
 logger = logging.getLogger(__name__)
 

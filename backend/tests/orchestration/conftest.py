@@ -1,7 +1,7 @@
-import pytest
+﻿import pytest
 
 from app.orchestration.tool_registry import ToolRegistry
-from app.tools.base_tool import BaseTool
+from app.tools.base.base_tool import BaseTool
 from app.orchestration.capability import Capability
 
 

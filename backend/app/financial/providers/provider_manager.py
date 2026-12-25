@@ -48,6 +48,9 @@ from __future__ import annotations
 
 import inspect
 import logging
+import math
+from datetime import datetime, timezone
+from uuid import uuid4
 from typing import Any
 
 from app.financial.providers.base import BaseProvider
@@ -354,6 +357,12 @@ class FinancialProviderManager:
             resolved_ticker,
         )
 
+        # One identity groups all source records from this retrieval.
+        retrieval_id = uuid4().hex
+
+        # Record retrieval time separately for each validated operation.
+        retrieved_at: dict[str, str] = {}
+
         # --------------------------------------------------------------------
         # Overview
         # --------------------------------------------------------------------
@@ -368,6 +377,10 @@ class FinancialProviderManager:
             operation="overview",
             ticker=resolved_ticker,
         )
+
+        retrieved_at["overview"] = datetime.now(
+            timezone.utc
+        ).isoformat()
 
         # --------------------------------------------------------------------
         # Financial Statements
@@ -384,6 +397,10 @@ class FinancialProviderManager:
             ticker=resolved_ticker,
         )
 
+        retrieved_at["financials"] = datetime.now(
+            timezone.utc
+        ).isoformat()
+
         # --------------------------------------------------------------------
         # Valuation
         # --------------------------------------------------------------------
@@ -399,6 +416,10 @@ class FinancialProviderManager:
             ticker=resolved_ticker,
         )
 
+        retrieved_at["valuation"] = datetime.now(
+            timezone.utc
+        ).isoformat()
+
         # --------------------------------------------------------------------
         # Normalize
         # --------------------------------------------------------------------
@@ -409,6 +430,8 @@ class FinancialProviderManager:
             overview=overview,
             financials=financials,
             valuation=valuation,
+            retrieved_at=retrieved_at,
+            retrieval_id=retrieval_id,
         )
 
         logger.info(
@@ -611,6 +634,48 @@ class FinancialProviderManager:
     # ========================================================================
 
     @staticmethod
+    def _validate_response_identity(
+        *,
+        result: dict[str, Any],
+        operation: str,
+        ticker: str,
+    ) -> None:
+        """
+        Reject Yahoo responses that explicitly identify another ticker.
+
+        Missing identity metadata is tolerated for compatibility.
+        The requested ticker remains the canonical output identity.
+        """
+
+        company_data = result.get("company")
+        if not isinstance(company_data, dict):
+            company_data = {}
+
+        identity_fields = (
+            ("ticker", result.get("ticker")),
+            ("symbol", result.get("symbol")),
+            ("company.ticker", company_data.get("ticker")),
+            ("company.symbol", company_data.get("symbol")),
+        )
+
+        expected = ticker.strip().upper()
+
+        for field, raw_value in identity_fields:
+            if raw_value is None:
+                continue
+
+            actual = str(raw_value).strip().upper()
+            if not actual:
+                continue
+
+            if actual != expected:
+                raise FinancialProviderError(
+                    f"Yahoo Finance {operation} identity mismatch: "
+                    f"requested ticker {expected}, but response "
+                    f"{field} identifies {actual}."
+                )
+
+    @staticmethod
     def _raise_if_failed(
         *,
         result: Any,
@@ -642,9 +707,398 @@ class FinancialProviderManager:
                 f"for {ticker}: {error}"
             )
 
+        FinancialProviderManager._validate_response_identity(
+            result=result,
+            operation=operation,
+            ticker=ticker,
+        )
+
     # ========================================================================
     # Yahoo Response Normalization
     # ========================================================================
+
+    @staticmethod
+    def _build_yahoo_provenance(
+        *,
+        company_name: str,
+        ticker: str,
+        overview: dict[str, Any],
+        financials: dict[str, Any],
+        valuation: dict[str, Any],
+        retrieved_at: dict[str, str],
+        retrieval_id: str,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """
+        Build operation-level source records and metric observations.
+
+        Retrieval timestamps describe when Orion received the responses.
+        They are not Yahoo publication timestamps.
+
+        The Yahoo quote URL identifies the source page, not a
+        metric-specific citation or reporting-period document.
+        """
+
+        source_url = f"https://finance.yahoo.com/quote/{ticker}/"
+
+        source_records: list[dict[str, Any]] = []
+        source_ids: dict[str, str] = {}
+
+        for operation in ("overview", "financials", "valuation"):
+            source_id = (
+                f"yahoo_finance:{ticker}:{operation}:{retrieval_id}"
+            )
+            source_ids[operation] = source_id
+
+            source_records.append({
+                "source_id": source_id,
+                "provider": "yahoo_finance",
+                "operation": operation,
+                "ticker": ticker,
+                "retrieval_id": retrieval_id,
+                "url": source_url,
+                "retrieved_at": retrieved_at[operation],
+            })
+
+        observations: list[dict[str, Any]] = []
+
+        overview_data = (
+            overview.get("company", {})
+            if isinstance(overview, dict)
+            else {}
+        )
+        currency = (
+            overview_data.get("currency")
+            if isinstance(overview_data, dict)
+            else None
+        )
+
+        def is_finite_numeric(value: Any) -> bool:
+            """Accept finite numeric values, excluding booleans."""
+            if isinstance(value, bool):
+                return False
+            if isinstance(value, int):
+                return True
+            return isinstance(value, float) and math.isfinite(value)
+
+        def append_observations(
+            values: Any,
+            *,
+            operation: str,
+            units: dict[str, str],
+        ) -> None:
+            if not isinstance(values, dict):
+                return
+
+            for metric, value in values.items():
+                if not is_finite_numeric(value):
+                    continue
+
+                observation = {
+                    "metric": str(metric),
+                    "value": value,
+                    "entity": company_name,
+                    "ticker": ticker,
+                    "provider": "yahoo_finance",
+                    "operation": operation,
+                    "source_id": source_ids[operation],
+                    "source_url": source_url,
+                    "retrieved_at": retrieved_at[operation],
+                    "retrieval_id": retrieval_id,
+                }
+
+                unit = units.get(str(metric))
+                if unit == "currency" and currency:
+                    observation["unit"] = currency
+                elif unit == "currency_per_share" and currency:
+                    observation["unit"] = f"{currency}/share"
+                elif unit and unit not in ("currency", "currency_per_share"):
+                    observation["unit"] = unit
+
+                observations.append(observation)
+
+        market_units = {
+            "current_price": "currency",
+            "previous_close": "currency",
+            "open": "currency",
+            "day_high": "currency",
+            "day_low": "currency",
+            "52_week_high": "currency",
+            "52_week_low": "currency",
+            "market_cap": "currency",
+            "volume": "shares",
+            "average_volume": "shares",
+        }
+
+        valuation_units = {
+            "market_cap": "currency",
+            "pe_ratio": "multiple",
+            "forward_pe": "multiple",
+            "price_to_book": "multiple",
+            "price_to_sales": "multiple",
+            "enterprise_value": "currency",
+            "ev_to_revenue": "multiple",
+            "ev_to_ebitda": "multiple",
+            "trailing_pe": "multiple",
+            "peg_ratio": "multiple",
+            "enterprise_to_revenue": "multiple",
+            "enterprise_to_ebitda": "multiple",
+            "profit_margin": "ratio",
+            "operating_margin": "ratio",
+            "return_on_assets": "ratio",
+            "return_on_equity": "ratio",
+            "dividend_yield": "ratio",
+            "dividend_rate": "currency_per_share",
+            "earnings_growth": "ratio",
+            "revenue_growth": "ratio",
+        }
+
+        overview_market = (
+            overview.get("market", {})
+            if isinstance(overview, dict)
+            else {}
+        )
+        overview_valuation = (
+            overview.get("valuation", {})
+            if isinstance(overview, dict)
+            else {}
+        )
+        valuation_data = (
+            valuation.get("data", {})
+            if isinstance(valuation, dict)
+            else {}
+        )
+
+        append_observations(
+            overview_market,
+            operation="overview",
+            units=market_units,
+        )
+        append_observations(
+            overview_valuation,
+            operation="overview",
+            units=valuation_units,
+        )
+        append_observations(
+            valuation_data,
+            operation="valuation",
+            units=valuation_units,
+        )
+
+        # Financial statements may arrive in either long or wide format.
+        # Long: {"Date": "2025-12-31", "Revenue": 1000}
+        # Wide: {"index": "Revenue", "2025-12-31 00:00:00": 1000}
+
+        financial_data = (
+            financials
+            if isinstance(financials, dict)
+            else {}
+        )
+
+        statement_sources = (
+            ("income_statement", "income_statement"),
+            ("balance_sheet", "balance_sheet"),
+            ("cash_flow", "cash_flow_statement"),
+        )
+
+        period_field_names = {
+            "date",
+            "index",
+            "period",
+            "report date",
+            "reporting date",
+            "fiscal period",
+            "fiscal date ending",
+            "end date",
+            "as of date",
+        }
+
+        statement_metadata_field_names = {
+            "currency",
+            "scale",
+            "unit",
+            "units",
+        }
+
+        def parse_period_column(field_name: Any) -> str | None:
+            """Recognize date-valued column labels used by wide statements."""
+            if not isinstance(field_name, str):
+                return None
+
+            candidate = field_name.strip()
+            if not candidate:
+                return None
+
+            try:
+                parsed = datetime.fromisoformat(
+                    candidate.replace("Z", "+00:00")
+                )
+            except ValueError:
+                return None
+
+            return parsed.date().isoformat()
+
+        def append_statement_observation(
+            *,
+            metric: str,
+            value: Any,
+            statement_type: str,
+            reporting_period: str | None,
+            currency: str | None = None,
+            scale: str | None = None,
+        ) -> None:
+            if not is_finite_numeric(value):
+                return
+
+            observation = {
+                "metric": metric,
+                "value": value,
+                "entity": company_name,
+                "ticker": ticker,
+                "provider": "yahoo_finance",
+                "operation": "financials",
+                "source_id": source_ids["financials"],
+                "source_url": source_url,
+                "retrieved_at": retrieved_at["financials"],
+                "retrieval_id": retrieval_id,
+                "statement_type": statement_type,
+            }
+
+            if reporting_period is not None:
+                observation["reporting_period"] = reporting_period
+
+            if currency:
+                observation["currency"] = currency
+
+            if scale:
+                observation["scale"] = scale
+
+            observations.append(observation)
+
+        for response_key, statement_type in statement_sources:
+            rows = financial_data.get(response_key, [])
+
+            if not isinstance(rows, list):
+                continue
+
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+
+                # Yahoo wide format: "index" is the metric label and
+                # date-like column names identify individual periods.
+                index_field = next(
+                    (
+                        field_name
+                        for field_name in row
+                        if str(field_name).strip().lower() == "index"
+                    ),
+                    None,
+                )
+
+                date_columns = [
+                    (field_name, parse_period_column(field_name))
+                    for field_name in row
+                ]
+                date_columns = [
+                    (field_name, period)
+                    for field_name, period in date_columns
+                    if period is not None
+                ]
+
+                metric_label = row.get(index_field) if index_field is not None else None
+
+                row_currency = next(
+                    (
+                        str(value).strip().upper()
+                        for field, value in row.items()
+                        if str(field).strip().lower() == "currency"
+                        and value is not None
+                        and str(value).strip()
+                    ),
+                    None,
+                )
+                row_scale = next(
+                    (
+                        str(value).strip().lower()
+                        for field, value in row.items()
+                        if str(field).strip().lower() == "scale"
+                        and value is not None
+                        and str(value).strip()
+                    ),
+                    None,
+                )
+
+                if (
+                    isinstance(metric_label, str)
+                    and metric_label.strip()
+                    and date_columns
+                ):
+                    for field_name, reporting_period in date_columns:
+                        append_statement_observation(
+                            metric=metric_label.strip(),
+                            value=row[field_name],
+                            statement_type=statement_type,
+                            reporting_period=reporting_period,
+                            currency=row_currency,
+                            scale=row_scale,
+                        )
+
+                    continue
+
+                # An index value that is a metric label identifies a
+                # wide-format row. Without valid period columns, do not
+                # reinterpret its remaining columns as long-format metrics.
+                if (
+                    index_field is not None
+                    and isinstance(metric_label, str)
+                    and metric_label.strip()
+                    and parse_period_column(metric_label) is None
+                ):
+                    continue
+
+                # Existing long-format handling remains unchanged.
+                reporting_period = None
+
+                for field_name, field_value in row.items():
+                    normalized_field = (
+                        str(field_name)
+                        .strip()
+                        .lower()
+                        .replace("_", " ")
+                    )
+
+                    if normalized_field in period_field_names:
+                        if field_value is not None:
+                            raw_period = str(field_value).strip()
+                            reporting_period = (
+                                parse_period_column(raw_period) or raw_period
+                            )
+                            break
+
+                for metric, value in row.items():
+                    normalized_metric = (
+                        str(metric)
+                        .strip()
+                        .lower()
+                        .replace("_", " ")
+                    )
+
+                    if (
+                        normalized_metric in period_field_names
+                        or normalized_metric in statement_metadata_field_names
+                    ):
+                        continue
+
+                    append_statement_observation(
+                        metric=str(metric),
+                        value=value,
+                        statement_type=statement_type,
+                        reporting_period=reporting_period,
+                        currency=row_currency,
+                        scale=row_scale,
+                    )
+
+        return source_records, observations
 
     @staticmethod
     def _normalize_yahoo_response(
@@ -654,6 +1108,8 @@ class FinancialProviderManager:
         overview: dict[str, Any],
         financials: dict[str, Any],
         valuation: dict[str, Any],
+        retrieved_at: dict[str, str],
+        retrieval_id: str,
     ) -> dict[str, Any]:
         """
         Normalize YahooFinanceTool responses into the
@@ -712,6 +1168,28 @@ class FinancialProviderManager:
         )
 
         # --------------------------------------------------------------------
+        # Statement availability metadata
+        # --------------------------------------------------------------------
+
+        statement_status = {}
+
+        for output_name, source_name in (
+            ("income_statement", "income_statement"),
+            ("balance_sheet", "balance_sheet"),
+            ("cash_flow_statement", "cash_flow"),
+        ):
+            present = source_name in financials_data
+            value = financials_data.get(source_name)
+
+            valid = isinstance(value, (dict, list))
+
+            statement_status[output_name] = {
+                "present": present,
+                "valid": valid,
+                "row_count": len(value) if isinstance(value, list) else None,
+            }
+
+        # --------------------------------------------------------------------
         # Defensive normalization
         # --------------------------------------------------------------------
 
@@ -761,9 +1239,24 @@ class FinancialProviderManager:
             or ticker
         )
 
-        resolved_symbol = (
-            overview_data.get("symbol")
-            or ticker
+        # All operation-level identities were validated before
+        # normalization. Preserve the requested canonical ticker.
+        resolved_symbol = ticker.strip().upper()
+
+        # --------------------------------------------------------------------
+        # Provenance
+        # --------------------------------------------------------------------
+
+        source_records, financial_observations = (
+            FinancialProviderManager._build_yahoo_provenance(
+                company_name=company_name,
+                ticker=resolved_symbol,
+                overview=overview,
+                financials=financials_data,
+                valuation=valuation,
+                retrieved_at=retrieved_at,
+                retrieval_id=retrieval_id,
+            )
         )
 
         # --------------------------------------------------------------------
@@ -805,6 +1298,8 @@ class FinancialProviderManager:
 
             "cash_flow_statement": cash_flow_statement,
 
+            "statement_status": statement_status,
+
             "financial_metrics": {
                 **market_data,
                 **valuation_data,
@@ -816,6 +1311,10 @@ class FinancialProviderManager:
                     "type": "financial_market_data",
                 }
             ],
+
+            "source_records": source_records,
+
+            "financial_observations": financial_observations,
         }
 
     # ========================================================================

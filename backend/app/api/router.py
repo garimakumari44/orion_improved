@@ -38,6 +38,7 @@ from app.api.routes.saved_artifacts import router as saved_artifacts_router
 from app.api.routes.library import router as library_router
 from app.api.routes.reports import router as reports_router
 from app.api.routes.evaluation import router as evaluation_router
+from app.api.routes.knowledge import router as knowledge_router
 
 
 # ============================================================
@@ -63,6 +64,7 @@ api_router.include_router(library_router)
 
 api_router.include_router(reports_router)
 api_router.include_router(evaluation_router)
+api_router.include_router(knowledge_router)
 
 
 # ============================================================

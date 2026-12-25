@@ -151,7 +151,7 @@ def test_memory_retriever_add_and_get(
     chunks
 ):
 
-    memory = MemoryRetriever()
+    memory = MemoryRetriever(memory_manager=object())
 
 
     memory.add(
@@ -173,7 +173,7 @@ def test_memory_retriever_add_and_get(
 
 def test_memory_retriever_missing_query():
 
-    memory = MemoryRetriever()
+    memory = MemoryRetriever(memory_manager=object())
 
 
     result = memory.retrieve(
@@ -189,7 +189,7 @@ def test_memory_recent(
     chunks
 ):
 
-    memory = MemoryRetriever()
+    memory = MemoryRetriever(memory_manager=object())
 
 
     memory.add(
@@ -219,7 +219,7 @@ def test_memory_clear(
     chunks
 ):
 
-    memory = MemoryRetriever()
+    memory = MemoryRetriever(memory_manager=object())
 
 
     memory.add(

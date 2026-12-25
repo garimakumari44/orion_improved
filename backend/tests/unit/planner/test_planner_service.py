@@ -1,9 +1,11 @@
-from backend.app.services.planner_service import PlannerService
+﻿import pytest
 
-planner = PlannerService()
+from app.services.planner_service import PlannerService
 
-plan = planner.create_plan(
-    "Compare OpenAI and Anthropic"
-)
 
-print(plan)
+def test_planner_service_requires_llm_manager():
+    with pytest.raises(
+        ValueError,
+        match="requires an LLMManager",
+    ):
+        PlannerService(llm_manager=None)

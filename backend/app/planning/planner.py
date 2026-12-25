@@ -1,4 +1,4 @@
-"""
+﻿"""
 app/planning/planner.py
 
 Main Planning Orchestrator.
@@ -65,7 +65,7 @@ from app.planning.scheduler import Scheduler
 from app.planning.knowledge_planner import KnowledgePlanner
 
 from app.orchestration.capability import Capability
-from app.agents.planner.research_planner import ResearchPlanner
+
 
 from app.llm.manager import LLMManager
 
@@ -157,6 +157,8 @@ class Planner:
         self.knowledge_planner = (
             KnowledgePlanner()
         )
+
+        from app.agents.planner.research_planner import ResearchPlanner
 
         self.research_planner = (
             ResearchPlanner()

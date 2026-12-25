@@ -8,6 +8,10 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Dict, List, Optional
+from types import SimpleNamespace
+
+from app.db.database import AsyncSessionLocal
+from app.repositories.knowledge_repository import KnowledgeRepository
 
 from app.knowledge_system.manager import KnowledgeSystem
 from app.knowledge_system.types import (
@@ -134,17 +138,13 @@ class AdaptiveRetrievalManager:
         self.compressor = (
             compressor
             if compressor is not None
-            else ContextualCompressor(
-                self.config
-            )
+            else ContextualCompressor()
         )
 
         self.context_builder = (
             context_builder
             if context_builder is not None
-            else ContextBuilder(
-                self.config
-            )
+            else ContextBuilder()
         )
 
         self._initialized = False
@@ -200,104 +200,160 @@ class AdaptiveRetrievalManager:
         self,
         request: RetrievalRequest,
     ) -> RetrievalResponse:
-        """
-        Execute complete adaptive retrieval pipeline.
-        """
+        """Execute the adaptive retrieval pipeline."""
 
         if not self._initialized:
             await self.initialize()
 
-        # -----------------------------------------------------
-        # Query Analysis
-        # -----------------------------------------------------
-
-        analysis = await self.analyzer.analyze(
-            request.query
-        )
-
-        # -----------------------------------------------------
-        # Retrieval Planning
-        # -----------------------------------------------------
-
-        retrieval_plan = await self.planner.plan(
+        analysis = self.analyzer.analyze(request.query)
+        retrieval_plan = self.planner.plan(
             request=request,
             analysis=analysis,
         )
 
-        # -----------------------------------------------------
-        # Strategy Routing
-        # -----------------------------------------------------
+        # Report the strategy that the retrieval plan actually executes.
+        if retrieval_plan.mode.value == "none":
+            strategy = request.strategy
+        elif retrieval_plan.use_hybrid:
+            strategy = RetrievalStrategy.HYBRID
+        elif retrieval_plan.use_graph:
+            strategy = RetrievalStrategy.GRAPH
+        elif retrieval_plan.use_metadata:
+            strategy = RetrievalStrategy.METADATA
+        else:
+            strategy = request.strategy
 
-        strategy = self.router.route(
-            analysis=analysis,
-            request=request,
-        )
-
-        # -----------------------------------------------------
-        # Retrieval
-        # -----------------------------------------------------
-
-        retrieved_documents = await self.retriever.retrieve(
+        documents, context = await self._run_pipeline(
             query=request.query,
-            top_k=request.top_k,
-            filters=request.filters,
+            top_k=min(request.top_k, retrieval_plan.top_k),
+            filters=request.filters or retrieval_plan.filters,
             use_hybrid=retrieval_plan.use_hybrid,
-            use_memory=retrieval_plan.use_memory,
             use_graph=retrieval_plan.use_graph,
             use_metadata=retrieval_plan.use_metadata,
             use_temporal=retrieval_plan.use_temporal,
         )
 
-        # -----------------------------------------------------
-        # Merge
-        # -----------------------------------------------------
-
-        merged = await self.merger.merge(
-            retrieved_documents
-        )
-
-        # -----------------------------------------------------
-        # Rerank
-        # -----------------------------------------------------
-
-        ranked = await self.reranker.rerank(
-            query=request.query,
-            documents=merged,
-        )
-
-        # -----------------------------------------------------
-        # Compress
-        # -----------------------------------------------------
-
-        compressed = await self.compressor.compress(
-            query=request.query,
-            documents=ranked,
-        )
-
-        # -----------------------------------------------------
-        # Build final context
-        # -----------------------------------------------------
-
-        final_documents = await self.context_builder.build(
-            query=request.query,
-            documents=compressed,
-        )
+        if retrieval_plan.mode.value == "none":
+            documents = []
+            context = ""
 
         return RetrievalResponse(
             query=request.query,
             strategy=strategy,
-            documents=final_documents,
+            documents=documents,
+            total_results=len(documents),
             metadata={
                 "analysis": analysis,
-                "strategy": str(strategy),
+                "strategy": strategy.value,
                 "retrieval_plan": retrieval_plan.to_dict(),
-                "retrieved_documents": len(
-                    retrieved_documents
-                ),
-                "merged_documents": len(merged),
-                "returned_documents": len(
-                    final_documents
-                ),
+                "context": context,
+                "returned_documents": len(documents),
+                "personal_memory": "disabled_pending_user_isolation",
+            },
+        )
+
+    async def retrieve_for_context(
+        self,
+        *,
+        query: str,
+        context: Any,
+        top_k: int = 10,
+    ) -> RetrievalResponse:
+        """
+        Retrieve persistent knowledge for one authenticated research context.
+
+        The trusted user identity comes from AgentContext, which is populated
+        by the canonical ResearchService from the persisted research owner.
+        A fresh database session is opened for this operation.
+
+        This safe release path intentionally uses PostgreSQL lexical search.
+        Dense, graph, personal-memory and unscoped legacy retrievers are not
+        invoked here.
+        """
+
+        user_id = getattr(context, "user_id", None)
+
+        if (
+            isinstance(user_id, bool)
+            or not isinstance(user_id, int)
+            or user_id <= 0
+        ):
+            raise ValueError(
+                "A valid authenticated research owner is required for retrieval."
+            )
+
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query must be a non-empty string.")
+
+        if (
+            isinstance(top_k, bool)
+            or not isinstance(top_k, int)
+            or top_k < 1
+            or top_k > 50
+        ):
+            raise ValueError("top_k must be between 1 and 50.")
+
+        async with AsyncSessionLocal() as db:
+            repository = KnowledgeRepository(db)
+            rows = await repository.search_accessible_chunks(
+                user_id=user_id,
+                query=query,
+                top_k=top_k,
+            )
+
+            documents = []
+
+            for chunk, source_document, score in rows:
+                metadata_json = dict(chunk.metadata_json or {})
+
+                provenance = {
+                    "chunk_id": str(chunk.id),
+                    "document_id": str(source_document.id),
+                    "document_title": source_document.title,
+                    "document_source": source_document.source,
+                    "document_type": source_document.document_type,
+                    "visibility": source_document.visibility,
+                    "chunk_index": chunk.chunk_index,
+                    "retrieval_backend": "postgresql_owner_scoped_lexical",
+                }
+
+                documents.append(
+                    RetrievedDocument(
+                        document=SimpleNamespace(
+                            id=chunk.id,
+                            document_id=chunk.document_id,
+                            text=chunk.text,
+                            chunk_index=chunk.chunk_index,
+                            metadata_json=metadata_json,
+                        ),
+                        score=score,
+                        source=source_document.source,
+                        metadata={
+                            **metadata_json,
+                            **provenance,
+                        },
+                    )
+                )
+
+        context_text = "\n\n".join(
+            item.document.text for item in documents
+        )
+
+        return RetrievalResponse(
+            query=query,
+            strategy=RetrievalStrategy.KEYWORD,
+            documents=documents,
+            total_results=len(documents),
+            metadata={
+                "context": context_text,
+                "retrieval_backend": "postgresql_owner_scoped_lexical",
+                "retrieval_type": "lexical_keyword",
+                "owner_scope_enforced": True,
+                "public_documents_included": True,
+                "dense_retrieval": "disabled",
+                "graph_retrieval": "disabled",
+                "personal_memory": "disabled",
+                "live_news": False,
             },
         )
 
@@ -333,51 +389,140 @@ class AdaptiveRetrievalManager:
         strategy: RetrievalStrategy,
         top_k: int = 10,
     ) -> List[RetrievedDocument]:
-        """
-        Execute retrieval using an explicitly selected strategy.
-        """
+        """Execute a supported explicit retrieval strategy."""
 
         if not self._initialized:
             await self.initialize()
 
-        docs = await self.retriever.retrieve(
+        if strategy == RetrievalStrategy.MEMORY:
+            raise RuntimeError(
+                "Personal-memory retrieval is disabled pending user isolation."
+            )
+
+        use_graph = strategy == RetrievalStrategy.GRAPH
+        use_hybrid = strategy in (
+            RetrievalStrategy.HYBRID,
+            RetrievalStrategy.VECTOR,
+            RetrievalStrategy.KEYWORD,
+            RetrievalStrategy.BM25,
+            RetrievalStrategy.METADATA,
+        )
+        use_metadata = strategy == RetrievalStrategy.METADATA
+
+        documents, _ = await self._run_pipeline(
             query=query,
             top_k=top_k,
-            use_hybrid=(
-                strategy == RetrievalStrategy.HYBRID
-            ),
-            use_graph=(
-                strategy == RetrievalStrategy.GRAPH
-            ),
-            use_memory=(
-                strategy == RetrievalStrategy.MEMORY
-            ),
-            use_metadata=(
-                strategy == RetrievalStrategy.METADATA
-            ),
-            use_temporal=(
-                strategy == RetrievalStrategy.TEMPORAL
-            ),
+            filters=None,
+            use_hybrid=use_hybrid,
+            use_graph=use_graph,
+            use_metadata=use_metadata,
+            use_temporal=False,
         )
+        return documents
 
-        merged = await self.merger.merge(
-            docs
-        )
+    async def _run_pipeline(
+        self,
+        *,
+        query: str,
+        top_k: int,
+        filters: Optional[dict],
+        use_hybrid: bool,
+        use_graph: bool,
+        use_metadata: bool,
+        use_temporal: bool,
+    ):
+        """Run retrieval using the actual sync/async component contracts."""
 
-        ranked = await self.reranker.rerank(
+        chunks = await self.retriever.retrieve(
             query=query,
-            documents=merged,
+            top_k=top_k,
+            filters=filters,
+            use_memory=False,
+            use_hybrid=use_hybrid,
+            use_graph=use_graph,
+            use_metadata=use_metadata,
+            use_temporal=use_temporal,
         )
 
-        compressed = await self.compressor.compress(
+        wrapped = []
+        for chunk in chunks:
+            wrapped.append(
+                RetrievedDocument(
+                    document=chunk,
+                    score=float(getattr(chunk, "score", 0.0) or 0.0),
+                    source=getattr(chunk, "source", None),
+                    metadata={
+                        "id": str(chunk.id),
+                        "document_id": str(chunk.document_id),
+                    },
+                )
+            )
+
+        # These components are synchronous.
+        merged = self.merger.merge(wrapped)
+        ranked = self.reranker.rerank(
             query=query,
-            documents=ranked,
+            documents=[item.document for item in merged],
+            top_k=top_k,
         )
 
-        return await self.context_builder.build(
+        ranked_by_id = {}
+        for item in ranked:
+            document_id = str(getattr(item.document, "id", ""))
+            ranked_by_id[document_id] = item
+
+        ranked_chunks = [item.document for item in ranked]
+
+        # Compressor accepts Chunk instances, not RankedDocument wrappers.
+        compressed = self.compressor.compress(
             query=query,
-            documents=compressed,
+            chunks=ranked_chunks,
         )
+
+        merged_by_id = {
+            str(item.document.id): item
+            for item in merged
+        }
+
+        final_documents = []
+        context_documents = []
+
+        for chunk in compressed:
+            key = str(chunk.id)
+            original = merged_by_id.get(key)
+            ranked_item = ranked_by_id.get(key)
+
+            score = (
+                float(ranked_item.score)
+                if ranked_item is not None
+                else (original.score if original is not None else 0.0)
+            )
+            source = original.source if original is not None else "knowledge"
+
+            final_documents.append(
+                RetrievedDocument(
+                    document=chunk,
+                    score=score,
+                    source=source,
+                    metadata={
+                        "id": key,
+                        "document_id": str(chunk.document_id),
+                        "source": source,
+                    },
+                )
+            )
+
+            context_documents.append({
+                "text": chunk.text,
+                "source": source or "knowledge",
+                "retriever": source or "knowledge",
+                "score": score,
+            })
+
+        # ContextBuilder is synchronous and returns a string.
+        context = self.context_builder.build(context_documents)
+
+        return final_documents[:top_k], context
 
     # =========================================================
     # Health

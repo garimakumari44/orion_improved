@@ -72,6 +72,32 @@ class ResearchRepository:
 
         return result.scalar_one_or_none()
 
+
+    # =====================================================
+    # Get By ID For User
+    # =====================================================
+
+    async def get_by_id_for_user(
+        self,
+        research_id: UUID,
+        user_id: int,
+    ) -> Research | None:
+
+        if research_id is None:
+            raise ValueError("research_id is required.")
+
+        if user_id is None or isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("A valid user_id is required.")
+
+        result = await self.db.execute(
+            select(Research).where(
+                Research.id == research_id,
+                Research.user_id == user_id,
+            )
+        )
+
+        return result.scalar_one_or_none()
+
     # =====================================================
     # List Research
     # =====================================================

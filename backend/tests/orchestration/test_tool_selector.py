@@ -1,129 +1,59 @@
 import pytest
 
+from app.orchestration.capability import Capability
 from app.orchestration.tool_selector import (
     ToolSelector,
-    ToolSelectionError
+    ToolSelectionError,
 )
-
-from app.orchestration.capability import Capability
-
+from tests.orchestration.conftest import FakeTool
 
 
-def test_select_best_priority(
-    tool_registry
-):
-
-    from tests.orchestration.conftest import FakeTool
-
-
-    tool1 = FakeTool(
-        name="low",
-        priority=1
+def test_select_best_priority(tool_registry):
+    tool_registry.register(
+        FakeTool(name="low", priority=1)
+    )
+    tool_registry.register(
+        FakeTool(name="high", priority=10)
     )
 
-    tool2 = FakeTool(
-        name="high",
-        priority=10
-    )
-
-
-    tool_registry.register(tool1)
-    tool_registry.register(tool2)
-
-
-
-    selector = ToolSelector(
-        tool_registry
-    )
-
-
-    selected = selector.select(
+    selected = ToolSelector(tool_registry).select(
         Capability.WEB_SEARCH
     )
 
-
-    assert selected.name=="high"
-
+    assert selected.name == "high"
 
 
-
-def test_selector_ignores_disabled_tools(
-    tool_registry
-):
-
-    from tests.orchestration.conftest import FakeTool
-
-
-    tool = FakeTool(
-        enabled=False
+def test_selector_ignores_disabled_tools(tool_registry):
+    tool_registry.register(
+        FakeTool(name="disabled", enabled=False)
     )
 
-
-    tool_registry.register(tool)
-
-
-    selector = ToolSelector(
-        tool_registry
-    )
-
-
-    with pytest.raises(
-        ToolSelectionError
-    ):
-
-        selector.select(
+    with pytest.raises(ToolSelectionError):
+        ToolSelector(tool_registry).select(
             Capability.WEB_SEARCH
         )
 
 
+def test_selector_does_not_own_runtime_health_filtering(tool_registry):
+    unhealthy = FakeTool(
+        name="unhealthy_but_enabled",
+        healthy=False,
+        enabled=True,
+    )
+    tool_registry.register(unhealthy)
 
-def test_selector_ignores_unhealthy_tools(
-    tool_registry
-):
-
-    from tests.orchestration.conftest import FakeTool
-
-
-    tool = FakeTool(
-        healthy=False
+    # Runtime health filtering belongs to OrchestrationService.
+    selected = ToolSelector(tool_registry).select(
+        Capability.WEB_SEARCH
     )
 
-
-    tool_registry.register(tool)
-
-
-    selector = ToolSelector(
-        tool_registry
-    )
-
-
-    with pytest.raises(
-        ToolSelectionError
-    ):
-
-        selector.select(
-            Capability.WEB_SEARCH
-        )
-
+    assert selected.name == "unhealthy_but_enabled"
 
 
 def test_no_capability():
-
     from app.orchestration.tool_registry import ToolRegistry
 
+    selector = ToolSelector(ToolRegistry())
 
-    registry = ToolRegistry()
-
-
-    selector = ToolSelector(
-        registry
-    )
-
-
-    with pytest.raises(
-        ToolSelectionError
-    ):
-
-        selector.select(
-            Capability.WEB_SEARCH
-        )
+    with pytest.raises(ToolSelectionError):
+        selector.select(Capability.WEB_SEARCH)

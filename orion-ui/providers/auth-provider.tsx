@@ -241,152 +241,80 @@ export function AuthProvider({
   // =====================================
 
   async function login(
-    email:string,
-    password:string
-  ){
+    email: string,
+    password: string,
+  ): Promise<void> {
+    const response = await fetch(`${API_URL}/auth/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ email, password }),
+    });
 
+    const data = await response.json().catch(() => null);
 
-    const response =
-    await fetch(
-      `${API_URL}/auth/login`,
-      {
-
-        method:"POST",
-
-        headers:{
-
-          "Content-Type":
-          "application/json",
-
-        },
-
-
-        body:JSON.stringify({
-
-          email,
-
-          password,
-
-        }),
-
-      }
-
-    );
-
-
-
-    const data =
-      await response.json();
-
-
-
-    if(!response.ok){
-
+    if (!response.ok) {
       throw new Error(
-        data.detail ??
-        "Login failed"
+        typeof data?.detail === "string" ? data.detail : "Login failed",
       );
-
     }
 
+    const accessToken = data?.access_token;
+    const refreshToken = data?.refresh_token;
 
-
-
-
-    const accessToken =
-      data.access_token;
-
-
-
-    const refreshToken =
-      data.refresh_token;
-
-
-
-
-
-    localStorage.setItem(
-      TOKEN_KEY,
-      accessToken
-    );
-
-
-
-    localStorage.setItem(
-      REFRESH_KEY,
-      refreshToken
-    );
-
-
-
-    setToken(
-      accessToken
-    );
-
-
-
-
-
-
-
-    // Fetch current user
-
-    const userResponse =
-    await fetch(
-      `${API_URL}/auth/me`,
-      {
-
-        headers:{
-
-          Authorization:
-          `Bearer ${accessToken}`,
-
-        },
-
-      }
-
-    );
-
-
-
-    const currentUser =
-      await userResponse.json();
-
-
-
-
-    if(!userResponse.ok){
-
-      throw new Error(
-        "Unable to load user"
-      );
-
+    if (
+      typeof accessToken !== "string" ||
+      accessToken.trim().length === 0
+    ) {
+      throw new Error("Login response did not contain a valid access token.");
     }
 
+    const userResponse = await fetch(`${API_URL}/auth/me`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
 
+    const currentUser = await userResponse.json().catch(() => null);
 
+    if (!userResponse.ok) {
+      throw new Error(
+        typeof currentUser?.detail === "string"
+          ? currentUser.detail
+          : "Unable to load user",
+      );
+    }
 
-    localStorage.setItem(
-      USER_KEY,
-      JSON.stringify(
-        currentUser
-      )
-    );
+    if (
+      !currentUser ||
+      typeof currentUser !== "object" ||
+      typeof currentUser.id !== "number" ||
+      typeof currentUser.email !== "string"
+    ) {
+      throw new Error("The authenticated user response is invalid.");
+    }
 
+    // Persist the session only after both requests succeed.
+    localStorage.setItem(TOKEN_KEY, accessToken);
 
+    if (
+      typeof refreshToken === "string" &&
+      refreshToken.trim().length > 0
+    ) {
+      localStorage.setItem(REFRESH_KEY, refreshToken);
+    } else {
+      localStorage.removeItem(REFRESH_KEY);
+    }
 
-    setUser(
-      currentUser
-    );
+    localStorage.setItem(USER_KEY, JSON.stringify(currentUser));
 
-
-
-    console.log("Redirecting now");
+    setToken(accessToken);
+    setUser(currentUser);
 
     router.replace("/dashboard");
-
-
   }
+
 
 
 

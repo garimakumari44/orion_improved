@@ -1,243 +1,131 @@
-"""
-Integration Tests - Tool Selection Flow
-
-Flow
-----
-Registry
-    ↓
-Selector
-    ↓
-Selected Tool
-    ↓
-Executor
-
-These tests verify that tool registration, selection,
-and execution work together correctly.
-"""
-
 from __future__ import annotations
 
 import pytest
 
-from backend.app.orchestration.tool_registry import ToolRegistry
-from backend.app.orchestration.tool_selector import ToolSelector
-from backend.app.orchestration.tool_executor import ToolExecutor
+from app.orchestration.capability import Capability
+from app.orchestration.health_monitor import HealthMonitor
+from app.orchestration.orchestration_service import OrchestrationService
+from app.orchestration.policies import PolicyEngine
+from app.orchestration.tool_executor import ToolExecutor
+from app.orchestration.tool_registry import ToolRegistry
+from app.orchestration.tool_selector import ToolSelector
+from tests.orchestration.conftest import FakeTool
 
-
-# ==========================================================
-# Fake Tools
-# ==========================================================
-
-class SearchTool:
-    name = "search"
-    description = "Searches the web"
-
-    async def execute(self, query: str):
-        return {
-            "tool": self.name,
-            "result": f"Search results for '{query}'"
-        }
-
-
-class CalculatorTool:
-    name = "calculator"
-    description = "Performs arithmetic"
-
-    async def execute(self, query: str):
-        return {
-            "tool": self.name,
-            "answer": 42
-        }
-
-
-class WeatherTool:
-    name = "weather"
-    description = "Returns weather"
-
-    async def execute(self, query: str):
-        return {
-            "tool": self.name,
-            "temperature": 30
-        }
-
-
-# ==========================================================
-# Fixtures
-# ==========================================================
 
 @pytest.fixture
 def registry():
-    registry = ToolRegistry()
-
-    registry.register(SearchTool())
-    registry.register(CalculatorTool())
-    registry.register(WeatherTool())
-
-    return registry
+    result = ToolRegistry()
+    result.register(
+        FakeTool(
+            name="search",
+            priority=10,
+            capabilities=[Capability.WEB_SEARCH],
+        )
+    )
+    result.register(
+        FakeTool(
+            name="calculator",
+            priority=5,
+            capabilities=[Capability.DATA_ANALYSIS],
+        )
+    )
+    result.register(
+        FakeTool(
+            name="weather",
+            priority=5,
+            capabilities=[Capability.WEB_BROWSE],
+        )
+    )
+    return result
 
 
 @pytest.fixture
-def selector(registry):
-    return ToolSelector(registry)
-
-
-@pytest.fixture
-def executor():
-    return ToolExecutor()
-
-
-# ==========================================================
-# Tests
-# ==========================================================
-
-@pytest.mark.asyncio
-async def test_select_search_tool(selector, executor):
-    """
-    Search query should select SearchTool.
-    """
-
-    tool = selector.select("latest AI news")
-
-    assert tool is not None
-
-    result = await executor.execute(tool, "latest AI news")
-
-    assert result["tool"] == tool.name
+def service(registry):
+    return OrchestrationService(
+        registry=registry,
+        selector=ToolSelector(registry),
+        health_monitor=HealthMonitor(),
+        policy_engine=PolicyEngine(),
+    )
 
 
 @pytest.mark.asyncio
-async def test_select_calculator_tool(selector, executor):
-    """
-    Math query should select CalculatorTool.
-    """
+async def test_select_search_tool(service):
+    tool = service.select_tool(Capability.WEB_SEARCH)
+    result = await ToolExecutor().execute(
+        tool,
+        query="latest AI news",
+    )
 
-    tool = selector.select("2 + 2")
-
-    assert tool is not None
-
-    result = await executor.execute(tool, "2 + 2")
-
-    assert result["tool"] == tool.name
+    assert result.success is True
+    assert result.tool_name == "search"
 
 
 @pytest.mark.asyncio
-async def test_select_weather_tool(selector, executor):
-    """
-    Weather query should select WeatherTool.
-    """
+async def test_select_calculator_capability(service):
+    tool = service.select_tool(Capability.DATA_ANALYSIS)
+    result = await ToolExecutor().execute(
+        tool,
+        query="2 + 2",
+    )
 
-    tool = selector.select("weather in Delhi")
-
-    assert tool is not None
-
-    result = await executor.execute(tool, "weather in Delhi")
-
-    assert result["tool"] == tool.name
+    assert result.success is True
+    assert result.tool_name == "calculator"
 
 
 @pytest.mark.asyncio
-async def test_registry_contains_all_tools(registry):
-    """
-    Registry should contain all registered tools.
-    """
+async def test_select_weather_capability(service):
+    tool = service.select_tool(Capability.WEB_BROWSE)
+    result = await ToolExecutor().execute(
+        tool,
+        query="weather in Delhi",
+    )
 
-    tools = registry.list_tools()
-
-    assert len(tools) == 3
-
-    names = [tool.name for tool in tools]
-
-    assert "search" in names
-    assert "calculator" in names
-    assert "weather" in names
+    assert result.success is True
+    assert result.tool_name == "weather"
 
 
-@pytest.mark.asyncio
-async def test_every_registered_tool_can_execute(
-    registry,
-    executor,
-):
-    """
-    Every registered tool should execute successfully.
-    """
+def test_registry_contains_all_registered_tools(registry):
+    tools = registry.all_tools()
+    registered = tools["local"] + tools["mcp"]
+    names = {tool.name for tool in registered}
 
-    for tool in registry.list_tools():
-
-        result = await executor.execute(tool, "test")
-
-        assert result["tool"] == tool.name
+    assert len(registered) == 3
+    assert {"search", "calculator", "weather"} <= names
 
 
 @pytest.mark.asyncio
-async def test_selector_returns_registered_tool(
-    registry,
-    selector,
-):
-    """
-    Selector should never return an unknown tool.
-    """
+async def test_every_registered_tool_can_execute(registry):
+    tools = registry.all_tools()
+    registered = tools["local"] + tools["mcp"]
 
-    tool = selector.select("AI")
-
-    registered_names = {
-        t.name for t in registry.list_tools()
-    }
-
-    assert tool.name in registered_names
+    for tool in registered:
+        result = await ToolExecutor().execute(tool, query="test")
+        assert result.success is True
+        assert result.tool_name == tool.name
 
 
-@pytest.mark.asyncio
-async def test_multiple_queries_are_handled(
-    selector,
-    executor,
-):
-    """
-    Multiple consecutive selections should succeed.
-    """
+def test_selector_returns_registered_tool(service, registry):
+    tool = service.select_tool(Capability.WEB_SEARCH)
+    names = set(registry.tool_names())
 
-    queries = [
-        "AI news",
-        "10 * 5",
-        "weather today",
-        "machine learning",
-        "calculate square root",
-    ]
+    assert tool.name in names
 
-    for query in queries:
 
-        tool = selector.select(query)
+def test_selection_is_repeatable(service):
+    first = service.select_tool(Capability.WEB_SEARCH)
+    second = service.select_tool(Capability.WEB_SEARCH)
 
-        assert tool is not None
-
-        result = await executor.execute(tool, query)
-
-        assert result["tool"] == tool.name
+    assert first.name == second.name
 
 
 @pytest.mark.asyncio
-async def test_selector_is_repeatable(selector):
-    """
-    Same query should consistently select the same tool.
-    """
+async def test_executor_receives_selected_tool(service):
+    tool = service.select_tool(Capability.WEB_SEARCH)
+    result = await ToolExecutor().execute(
+        tool,
+        query="search GitHub",
+    )
 
-    tool1 = selector.select("AI research")
-
-    tool2 = selector.select("AI research")
-
-    assert tool1.name == tool2.name
-
-
-@pytest.mark.asyncio
-async def test_executor_receives_selected_tool(
-    selector,
-    executor,
-):
-    """
-    Verify the selected tool is the one executed.
-    """
-
-    tool = selector.select("search GitHub")
-
-    result = await executor.execute(tool, "search GitHub")
-
-    assert result["tool"] == tool.name
+    assert result.tool_name == tool.name
+    assert result.success is True

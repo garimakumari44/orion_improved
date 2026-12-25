@@ -170,6 +170,7 @@ class ResultReranker:
         self,
         query: str,
         documents: List[Any],
+        top_k: int | None = None,
     ) -> List[RankedDocument]:
         """
         Rank retrieved documents.
@@ -209,6 +210,13 @@ class ResultReranker:
         )
 
 
-        return ranked_documents[
-            : self.top_k
-        ]
+        effective_top_k = self.top_k if top_k is None else top_k
+
+        if (
+            isinstance(effective_top_k, bool)
+            or not isinstance(effective_top_k, int)
+            or effective_top_k < 0
+        ):
+            raise ValueError("top_k must be a non-negative integer.")
+
+        return ranked_documents[:effective_top_k]

@@ -241,7 +241,6 @@ from app.adaptive_retrieval.manager import (
 # Memory
 # ============================================================================
 
-from app.memory.manager import MemoryManager
 
 
 # ============================================================================
@@ -473,7 +472,6 @@ def _validate_runtime(
     tool_router: ToolRouter,
     knowledge_system: KnowledgeSystem,
     retrieval_manager: AdaptiveRetrievalManager,
-    memory_manager: MemoryManager,
     mcp_manager: MCPManager,
     orchestration_service: OrchestrationService,
     tool_registry: ToolRegistry,
@@ -537,7 +535,6 @@ def _validate_runtime(
     # Memory / MCP
     # ------------------------------------------------------------------
 
-    checks["memory_manager"] = memory_manager is not None
     checks["mcp_manager"] = mcp_manager is not None
 
     # ------------------------------------------------------------------
@@ -656,16 +653,6 @@ async def lifespan(app: FastAPI):
 
     print(
         "KnowledgeSystem initialized"
-    )
-
-    # ========================================================================
-    # 4. Memory
-    # ========================================================================
-
-    memory_manager = MemoryManager()
-
-    print(
-        "MemoryManager initialized"
     )
 
     # ========================================================================
@@ -855,7 +842,7 @@ async def lifespan(app: FastAPI):
         llm=llm_manager,
         knowledge=knowledge_system,
         retrieval=retrieval_manager,
-        memory=memory_manager,
+        memory=None,
         tools=tool_router,
         mcp=mcp_manager,
         orchestration=orchestration_service,
@@ -962,7 +949,6 @@ async def lifespan(app: FastAPI):
         tool_router=tool_router,
         knowledge_system=knowledge_system,
         retrieval_manager=retrieval_manager,
-        memory_manager=memory_manager,
         mcp_manager=mcp_manager,
         orchestration_service=orchestration_service,
         tool_registry=tool_registry,
@@ -988,7 +974,6 @@ async def lifespan(app: FastAPI):
     app.state.knowledge_system = knowledge_system
     app.state.retrieval_manager = retrieval_manager
 
-    app.state.memory_manager = memory_manager
     app.state.mcp_manager = mcp_manager
 
     app.state.tool_registry = tool_registry
@@ -1094,10 +1079,6 @@ async def lifespan(app: FastAPI):
 
     print(
         f"   AdaptiveRetrievalManager: {id(retrieval_manager)}"
-    )
-
-    print(
-        f"   MemoryManager: {id(memory_manager)}"
     )
 
     print(
@@ -1312,13 +1293,6 @@ async def runtime_architecture() -> dict[str, Any]:
             "adaptive_retrieval": hasattr(
                 app.state,
                 "retrieval_manager",
-            ),
-        },
-
-        "memory": {
-            "memory_manager": hasattr(
-                app.state,
-                "memory_manager",
             ),
         },
 

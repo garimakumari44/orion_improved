@@ -1,269 +1,125 @@
 import pytest
 
-from unittest.mock import Mock
-
-from app.orchestration.orchestration_service import (
-    OrchestrationService
-)
-
-from app.orchestration.tool_registry import (
-    ToolRegistry
-)
-
-from app.orchestration.tool_selector import (
-    ToolSelector
-)
-
-from app.orchestration.tool_executor import (
-    ToolExecutor
-)
-
-from app.orchestration.capability import (
-    Capability
-)
-
-from tests.orchestration.conftest import (
-    FakeTool
-)
-
-
-
-# ============================================================
-# Fixtures
-# ============================================================
+from app.orchestration.capability import Capability
+from app.orchestration.health_monitor import HealthMonitor
+from app.orchestration.orchestration_service import OrchestrationService
+from app.orchestration.policies import PolicyEngine
+from app.orchestration.tool_registry import ToolRegistry
+from app.orchestration.tool_selector import ToolSelector
+from tests.orchestration.conftest import FakeTool
 
 
 @pytest.fixture
 def search_tool():
-
     return FakeTool(
         name="search_tool",
         priority=10,
-        capabilities=[
-            Capability.WEB_SEARCH
-        ]
+        capabilities=[Capability.WEB_SEARCH],
     )
-
 
 
 @pytest.fixture
-def registry(
-    search_tool
-):
-
-    registry = ToolRegistry()
-
-    registry.register(
-        search_tool
-    )
-
-    return registry
-
+def registry(search_tool):
+    result = ToolRegistry()
+    result.register(search_tool)
+    return result
 
 
 @pytest.fixture
 def health_monitor():
-
-    monitor = Mock()
-
-    monitor.is_available.return_value = True
-
-    return monitor
-
+    return HealthMonitor()
 
 
 @pytest.fixture
 def policy_engine():
-
-    policy = Mock()
-
-    policy.filter.side_effect = (
-        lambda tools, **kwargs: tools
-    )
-
-    return policy
-
+    return PolicyEngine()
 
 
 @pytest.fixture
-def service(
-    registry,
-    health_monitor,
-    policy_engine
-):
-
-    selector = ToolSelector(
-        registry
-    )
-
-
-    executor = ToolExecutor()
-
-
+def service(registry, health_monitor, policy_engine):
     return OrchestrationService(
         registry=registry,
-        selector=selector,
-        executor=executor,
+        selector=ToolSelector(registry),
         health_monitor=health_monitor,
         policy_engine=policy_engine,
     )
 
 
+def test_select_tool_success(service):
+    selected = service.select_tool(Capability.WEB_SEARCH)
 
-# ============================================================
-# Success Flow
-# ============================================================
-
-
-@pytest.mark.asyncio
-async def test_execute_success(
-    service
-):
-
-    result = await service.execute(
-        Capability.WEB_SEARCH,
-        query="latest AI news"
-    )
+    assert selected.name == "search_tool"
 
 
-    assert result.success is True
-
-    assert result.tool_name=="search_tool"
-
-
-
-# ============================================================
-# No Tool Available
-# ============================================================
-
-
-@pytest.mark.asyncio
-async def test_execute_without_tool():
-
+def test_select_tool_without_candidate():
     registry = ToolRegistry()
-
-
     service = OrchestrationService(
         registry=registry,
         selector=ToolSelector(registry),
-        executor=ToolExecutor(),
-        health_monitor=Mock(),
-        policy_engine=Mock(),
+        health_monitor=HealthMonitor(),
+        policy_engine=PolicyEngine(),
     )
 
-
-    with pytest.raises(
-        ValueError
-    ):
-
-        await service.execute(
-            Capability.WEB_SEARCH
-        )
+    with pytest.raises(ValueError, match="No tool supports capability"):
+        service.select_tool(Capability.WEB_SEARCH)
 
 
-
-# ============================================================
-# Unhealthy Tool
-# ============================================================
-
-
-@pytest.mark.asyncio
-async def test_unhealthy_tool(
+def test_select_tool_rejects_unhealthy_candidates(
     registry,
     health_monitor,
-    policy_engine
+    policy_engine,
 ):
-
-    health_monitor.is_available.return_value=False
-
+    health_monitor = HealthMonitor(failure_threshold=1)
+    health_monitor.record_failure("search_tool", "unavailable")
 
     service = OrchestrationService(
         registry=registry,
         selector=ToolSelector(registry),
-        executor=ToolExecutor(),
         health_monitor=health_monitor,
         policy_engine=policy_engine,
     )
 
-
-    with pytest.raises(
-        RuntimeError
-    ):
-
-        await service.execute(
-            Capability.WEB_SEARCH
-        )
+    with pytest.raises(RuntimeError, match="No healthy tools"):
+        service.select_tool(Capability.WEB_SEARCH)
 
 
-
-# ============================================================
-# Policy Rejection
-# ============================================================
-
-
-@pytest.mark.asyncio
-async def test_policy_blocks_tool(
-    registry,
-    health_monitor
-):
-
-    policy_engine = Mock()
-
-    policy_engine.filter.return_value=[]
-
-
-    service = OrchestrationService(
-        registry=registry,
-        selector=ToolSelector(registry),
-        executor=ToolExecutor(),
-        health_monitor=health_monitor,
-        policy_engine=policy_engine,
-    )
-
-
-    with pytest.raises(
-        PermissionError
-    ):
-
-        await service.execute(
-            Capability.WEB_SEARCH
-        )
-
-
-
-# ============================================================
-# Executor Failure
-# ============================================================
-
-
-@pytest.mark.asyncio
-async def test_executor_failure(
+def test_select_tool_rejects_policy_blocked_candidates(
     registry,
     health_monitor,
-    policy_engine
 ):
-
-    executor = Mock()
-
-
-    executor.execute.side_effect = Exception(
-        "execution failed"
-    )
-
+    class BlockingPolicy:
+        def filter(self, tools, capability):
+            return []
 
     service = OrchestrationService(
         registry=registry,
         selector=ToolSelector(registry),
-        executor=executor,
+        health_monitor=health_monitor,
+        policy_engine=BlockingPolicy(),
+    )
+
+    with pytest.raises(PermissionError, match="rejected by policy"):
+        service.select_tool(Capability.WEB_SEARCH)
+
+
+def test_select_tool_uses_highest_priority_candidate(
+    registry,
+    health_monitor,
+    policy_engine,
+):
+    registry.register(
+        FakeTool(
+            name="lower_priority",
+            priority=1,
+            capabilities=[Capability.WEB_SEARCH],
+        )
+    )
+
+    service = OrchestrationService(
+        registry=registry,
+        selector=ToolSelector(registry),
         health_monitor=health_monitor,
         policy_engine=policy_engine,
     )
 
-
-    with pytest.raises(
-        Exception
-    ):
-
-        await service.execute(
-            Capability.WEB_SEARCH
-        )
+    assert service.select_tool(Capability.WEB_SEARCH).name == "search_tool"

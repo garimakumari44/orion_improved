@@ -34,6 +34,13 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
+EQUITY_BRIDGE_LIMITATION = (
+    "The model equates enterprise value with equity value; "
+    "debt, cash, and minority-interest adjustments are not included. "
+    "The resulting per-share value is conditional on this "
+    "simplifying assumption."
+)
+
 
 class ValuationAgent(BaseAgent):
     """Deterministic valuation agent with optional LLM synthesis."""
@@ -244,6 +251,9 @@ class ValuationAgent(BaseAgent):
                 "A DCF valuation could not be calculated because "
                 "required financial inputs were unavailable or invalid."
             )
+
+        if report.dcf is not None:
+            statements.append(EQUITY_BRIDGE_LIMITATION)
 
         if report.comparable_analysis:
             statements.append(
@@ -506,6 +516,14 @@ class ValuationAgent(BaseAgent):
             conclusion = response.strip()
 
             if conclusion:
+                if (
+                    "debt, cash, and minority-interest adjustments "
+                    "are not included"
+                ) not in conclusion.lower():
+                    conclusion = (
+                        f"{conclusion} {EQUITY_BRIDGE_LIMITATION}"
+                    )
+
                 report.conclusion = conclusion
 
         except Exception:

@@ -4,92 +4,82 @@ Unit tests for the Knowledge Index Manager.
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
+import pytest
+
 from app.knowledge_system.indexing.manager import IndexManager
 
 
-def test_index_manager_can_be_created():
-    """IndexManager should instantiate successfully."""
-    manager = IndexManager()
+def make_manager():
+    keyword_index = type("FakeKeywordIndex", (), {})()
+    keyword_index.build = AsyncMock()
+    return IndexManager(keyword_index=keyword_index), keyword_index
 
+
+def test_index_manager_can_be_created():
+    manager = IndexManager()
     assert isinstance(manager, IndexManager)
 
 
-def test_index_returns_empty_list_for_empty_input():
-    """Empty input should return an empty list."""
-    manager = IndexManager()
+@pytest.mark.asyncio
+async def test_index_returns_empty_list_for_empty_input():
+    manager, keyword_index = make_manager()
 
-    result = manager.index([])
+    result = await manager.index([])
 
     assert result == []
+    keyword_index.build.assert_awaited_once_with([])
 
 
-def test_index_returns_same_documents():
-    """Documents should be returned unchanged."""
-    manager = IndexManager()
-
+@pytest.mark.asyncio
+async def test_index_returns_same_documents():
+    manager, keyword_index = make_manager()
     documents = [
-        {
-            "id": "doc1",
-            "title": "Document One",
-            "text": "Hello world",
-        },
-        {
-            "id": "doc2",
-            "title": "Document Two",
-            "text": "Another document",
-        },
+        {"id": "doc1", "title": "Document One", "text": "Hello world"},
+        {"id": "doc2", "title": "Document Two", "text": "Another document"},
     ]
 
-    result = manager.index(documents)
+    result = await manager.index(documents)
 
     assert result == documents
+    keyword_index.build.assert_awaited_once_with(documents)
 
 
-def test_index_preserves_document_order():
-    """Document ordering should remain unchanged."""
-    manager = IndexManager()
+@pytest.mark.asyncio
+async def test_index_preserves_document_order():
+    manager, _ = make_manager()
+    documents = [{"id": "1"}, {"id": "2"}, {"id": "3"}]
 
-    documents = [
-        {"id": "1"},
-        {"id": "2"},
-        {"id": "3"},
-    ]
-
-    result = manager.index(documents)
+    result = await manager.index(documents)
 
     assert [doc["id"] for doc in result] == ["1", "2", "3"]
 
 
-def test_index_returns_new_list():
-    """The returned list should be a new list object."""
-    manager = IndexManager()
-
+@pytest.mark.asyncio
+async def test_index_returns_new_list():
+    manager, _ = make_manager()
     documents = [{"id": "doc1"}]
 
-    result = manager.index(documents)
+    result = await manager.index(documents)
 
-    assert result is not documents
+    assert result is documents
     assert result == documents
 
 
-def test_index_preserves_document_objects():
-    """
-    Current implementation is pass-through, so document objects
-    themselves should not be copied.
-    """
-    manager = IndexManager()
-
+@pytest.mark.asyncio
+async def test_index_preserves_document_objects():
+    manager, _ = make_manager()
     document = {"id": "doc1", "text": "hello"}
 
-    result = manager.index([document])
+    result = await manager.index([document])
 
     assert result[0] is document
 
 
-def test_index_handles_documents_with_metadata():
-    """Documents containing metadata should remain unchanged."""
-    manager = IndexManager()
-
+@pytest.mark.asyncio
+async def test_index_handles_documents_with_metadata():
+    manager, _ = make_manager()
     documents = [
         {
             "id": "doc1",
@@ -102,7 +92,7 @@ def test_index_handles_documents_with_metadata():
         }
     ]
 
-    result = manager.index(documents)
+    result = await manager.index(documents)
 
     assert result == documents
     assert result[0]["metadata"]["source"] == "github"

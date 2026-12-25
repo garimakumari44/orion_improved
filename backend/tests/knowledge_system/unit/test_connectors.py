@@ -1,79 +1,157 @@
-"""
-Tests for knowledge_system.connectors package.
-
-Verifies:
-- package imports successfully
-- all connector classes are exported
-- connectors can be instantiated
-"""
-
 import pytest
 
-from app.knowledge_system.connectors import (
+from app.knowledge_system.connectors.base import (
     BaseConnector,
-    ConnectorManager,
-    APIConnector,
-    ConfluenceConnector,
-    DatabaseConnector,
-    FileSystemConnector,
-    GitHubConnector,
-    GitLabConnector,
-    JiraConnector,
-    NotionConnector,
-    SlackConnector,
-    WebConnector,
+    ConnectorResult,
 )
+from app.knowledge_system.connectors.manager import ConnectorManager
 
 
-def test_exports_exist():
-    """All public exports should exist."""
+class FakeConnector(BaseConnector):
+    name = "fake"
 
-    assert BaseConnector is not None
-    assert ConnectorManager is not None
+    def __init__(self, name="fake"):
+        super().__init__()
+        self.name = name
+        self.initialize_calls = 0
+        self.connect_calls = 0
+        self.fetch_calls = []
+        self.close_calls = 0
 
-    assert APIConnector is not None
-    assert ConfluenceConnector is not None
-    assert DatabaseConnector is not None
-    assert FileSystemConnector is not None
-    assert GitHubConnector is not None
-    assert GitLabConnector is not None
-    assert JiraConnector is not None
-    assert NotionConnector is not None
-    assert SlackConnector is not None
-    assert WebConnector is not None
+    async def connect(self):
+        self.connect_calls += 1
+        return True
 
+    async def fetch(self, query=None, **kwargs):
+        self.fetch_calls.append((query, kwargs))
+        return ConnectorResult(
+            source=self.name,
+            data={"query": query, **kwargs},
+        )
 
-@pytest.mark.parametrize(
-    "connector_cls",
-    [
-        APIConnector,
-        ConfluenceConnector,
-        DatabaseConnector,
-        FileSystemConnector,
-        GitHubConnector,
-        GitLabConnector,
-        JiraConnector,
-        NotionConnector,
-        SlackConnector,
-        WebConnector,
-    ],
-)
-def test_connector_instantiation(connector_cls):
-    """
-    Every connector should be instantiable.
+    async def initialize(self):
+        self.initialize_calls += 1
 
-    If your connectors require constructor arguments,
-    modify this test accordingly.
-    """
-    connector = connector_cls()
-
-    assert connector is not None
-    assert isinstance(connector, BaseConnector)
+    async def close(self):
+        self.close_calls += 1
 
 
-def test_connector_manager_instantiation():
-    """ConnectorManager should instantiate."""
+class SyncInitializeConnector(FakeConnector):
+    name = "sync_initialize"
 
+    def initialize(self):
+        self.initialize_calls += 1
+
+
+def test_connector_manager_registers_and_resolves_instance():
+    manager = ConnectorManager()
+    connector = FakeConnector()
+
+    manager.register(connector)
+
+    assert manager.get("fake") is connector
+    assert manager.connectors["fake"] is connector
+
+
+def test_connector_manager_rejects_duplicate_name():
     manager = ConnectorManager()
 
-    assert manager is not None
+    manager.register(FakeConnector())
+
+    with pytest.raises(ValueError, match="already exists"):
+        manager.register(FakeConnector())
+
+
+def test_connector_manager_get_rejects_unknown_name():
+    manager = ConnectorManager()
+
+    with pytest.raises(KeyError, match="not found"):
+        manager.get("missing")
+
+
+def test_connector_manager_unregister_removes_connector():
+    manager = ConnectorManager()
+    connector = FakeConnector()
+
+    manager.register(connector)
+    manager.unregister("fake")
+
+    assert "fake" not in manager.connectors
+
+
+@pytest.mark.asyncio
+async def test_connector_manager_initializes_async_connectors():
+    manager = ConnectorManager()
+    connector = FakeConnector()
+
+    manager.register(connector)
+
+    await manager.initialize()
+
+    assert connector.initialize_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_connector_manager_initializes_sync_connectors():
+    manager = ConnectorManager()
+    connector = SyncInitializeConnector()
+
+    manager.register(connector)
+
+    await manager.initialize()
+
+    assert connector.initialize_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_connector_manager_fetch_forwards_query_and_kwargs():
+    manager = ConnectorManager()
+    connector = FakeConnector()
+
+    manager.register(connector)
+
+    result = await manager.fetch(
+        "fake",
+        query="revenue growth",
+        limit=5,
+    )
+
+    assert isinstance(result, ConnectorResult)
+    assert result.source == "fake"
+    assert result.data == {
+        "query": "revenue growth",
+        "limit": 5,
+    }
+    assert connector.fetch_calls == [
+        ("revenue growth", {"limit": 5})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_connector_manager_health_check_returns_connector_status():
+    manager = ConnectorManager()
+    connector = FakeConnector()
+
+    manager.register(connector)
+
+    results = await manager.health_check()
+
+    assert "fake" in results
+    assert results["fake"]["connector"] == "fake"
+    assert results["fake"]["status"] == "healthy"
+    assert connector.connect_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_connector_manager_shutdown_closes_all_connectors():
+    manager = ConnectorManager()
+    first = FakeConnector("first")
+    second = FakeConnector("second")
+
+    manager.register(first)
+    manager.register(second)
+
+    await manager.shutdown()
+
+    assert first.close_calls == 1
+    assert second.close_calls == 1

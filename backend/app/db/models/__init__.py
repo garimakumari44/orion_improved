@@ -1,7 +1,5 @@
 ﻿"""
 Database model package.
-
-This module exposes all SQLAlchemy models used by the application.
 """
 
 from app.db.models.user import Users
@@ -19,6 +17,8 @@ from app.db.models.industry_classification_source import (
 from app.db.models.industry import Industry
 from app.db.models.saved_artifact import SavedArtifact, SaveDestination
 
+from app.db.models.knowledge_document import KnowledgeDocument
+from app.db.models.knowledge_chunk import KnowledgeChunk
 
 __all__ = [
     "Users",
@@ -34,5 +34,6 @@ __all__ = [
     "Industry",
     "SavedArtifact",
     "SaveDestination",
+    "KnowledgeDocument",
+    "KnowledgeChunk",
 ]
-

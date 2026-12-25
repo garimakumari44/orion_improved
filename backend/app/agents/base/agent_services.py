@@ -133,7 +133,6 @@ from app.adaptive_retrieval.manager import (
 # Memory
 # ============================================================================
 
-from app.memory.manager import MemoryManager
 
 # ============================================================================
 # MCP
@@ -228,7 +227,9 @@ class AgentServices:
 
     retrieval: AdaptiveRetrievalManager
 
-    memory: MemoryManager
+    # Disabled until memory storage has verified user isolation.
+    # Retained as an optional field for constructor compatibility.
+    memory: Optional[object]
 
     tools: ToolRouter
 

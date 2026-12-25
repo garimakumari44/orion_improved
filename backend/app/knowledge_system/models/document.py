@@ -1,4 +1,4 @@
-"""
+﻿"""
 Core document model.
 
 A Document represents a single piece of knowledge entering the
@@ -21,11 +21,11 @@ from typing import Any
 
 from pydantic import Field
 
-from .base import BaseKnowledgeModel
+from .base import BaseModel
 from .enums import DocumentStatus, DocumentType
 
 
-class Document(BaseKnowledgeModel):
+class Document(BaseModel):
     """
     Top-level document object.
 

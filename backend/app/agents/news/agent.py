@@ -1,38 +1,14 @@
 """
-app/agents/news/agent.py
+News and Events Intelligence Agent.
 
-News & Events Intelligence Agent.
-
-Responsibilities:
-- Retrieve company news and event information through AgentServices
-- Analyze earnings announcements
-- Analyze major corporate events
-- Detect market-moving information
-- Produce structured news intelligence
-- Return the canonical AgentResult
-
-Architecture:
-
-    NewsAgent
-        ↓
-    AgentContext
-        ↓
-    AgentServices
-        ↓
-    News Research / Retrieval
-        ↓
-    EarningsAnalyzer
-    EventAnalyzer
-        ↓
-    News Analysis
-        ↓
-    AgentResult
+Uses the canonical BaseAgent lifecycle and AgentServices.
+Stored knowledge retrieval is always scoped to AgentContext.user_id.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict
+from typing import Any
 
 from app.agents.base.agent_context import AgentContext
 from app.agents.base.agent_result import AgentResult
@@ -47,274 +23,314 @@ logger = logging.getLogger(__name__)
 
 
 class NewsAgent(BaseAgent):
-    """
-    News & Events Intelligence Agent.
+    """Research company news and return structured, provenance-aware output."""
 
-    The agent itself does not own retrieval infrastructure.
-
-    Retrieval, knowledge access, tools, memory, LLM access, etc.
-    are provided through AgentServices.
-
-    Deterministic news analyzers remain local to this agent.
-    """
-
-    name = "news_agent"
-
+    agent_id = "news_agent"
+    category = "research"
+    display_name = "News Research Agent"
     description = (
-        "Analyzes company news, earnings, events, regulatory "
-        "updates and market-moving information."
+        "Researches company news, earnings, corporate events, "
+        "regulatory updates and market-moving information."
     )
+    capabilities = [
+        "news.research",
+        "news.analysis",
+        "news.events",
+        "news.earnings",
+    ]
 
-    def __init__(
-        self,
-        services: AgentServices,
-    ) -> None:
-        super().__init__(
-            services=services
-        )
-
+    def __init__(self, services: AgentServices) -> None:
+        super().__init__(services=services)
         self.earnings_analyzer = EarningsAnalyzer()
         self.event_analyzer = EventAnalyzer()
 
-    async def execute(
-        self,
-        context: AgentContext,
-    ) -> AgentResult:
-        """
-        Execute news analysis.
-
-        Canonical flow:
-
-            AgentContext
-                ↓
-            news research/retrieval
-                ↓
-            deterministic analyzers
-                ↓
-            structured result
-                ↓
-            AgentResult
-        """
+    async def run(self, context: AgentContext) -> AgentResult:
+        """Execute domain logic; BaseAgent owns the lifecycle boundary."""
 
         company = self._resolve_company(context)
-
         if not company:
-            return AgentResult.failure(
-                error="Company information required for news analysis",
-                agent=self.name,
+            raise ValueError(
+                "A company name or ticker is required for news analysis."
             )
 
-        logger.info(
-            "Running News Analysis for %s",
-            company,
+        company_label = self._company_label(company)
+        logger.info("Running News Analysis for %s", company_label)
+
+        news_data = await self._retrieve_news(
+            context=context,
+            company=company_label,
         )
 
-        try:
-            news_data = await self._retrieve_news(
-                context=context,
-                company=company,
-            )
+        # These analyzers currently accept a company string and return
+        # neutral placeholder values. Do not imply they analyze articles.
+        earnings = await self.earnings_analyzer.analyze(company_label)
+        events = await self.event_analyzer.analyze(company_label)
 
-            earnings = await self.earnings_analyzer.analyze(
-                news_data
-            )
+        analysis_is_placeholder = True
+        summary = {
+            "earnings_signal": earnings.get("signal"),
+            "event_risk": events.get("risk"),
+            "market_impact": "NOT_ASSESSED",
+            "assessment_status": "placeholder_analyzers",
+        }
 
-            events = await self.event_analyzer.analyze(
-                news_data
-            )
+        evidence = list(news_data.get("items", []))
+        sources = sorted({
+            str(item.get("source"))
+            for item in evidence
+            if isinstance(item, dict) and item.get("source")
+        })
 
-            summary = self.generate_summary(
-                earnings=earnings,
-                events=events,
-            )
+        result_data = {
+            "agent": self.agent_id,
+            "company": company_label,
+            "news": news_data,
+            "earnings": earnings,
+            "events": events,
+            "summary": summary,
+            "analysis_status": (
+                "placeholder_not_evidence_derived"
+                if analysis_is_placeholder
+                else "completed"
+            ),
+            "analysis_notice": (
+                "Earnings and event analyzers currently return "
+                "placeholder outputs; they do not analyze retrieved articles."
+            ),
+        }
 
-            result = {
-                "agent": self.name,
-                "company": company,
-                "news": news_data,
-                "earnings": earnings,
-                "events": events,
-                "summary": summary,
-            }
+        return AgentResult.success(
+            agent_name=self.agent_id,
+            task_id=context.task_id,
+            data=result_data,
+            findings=evidence,
+            evidence=evidence,
+            sources=sources,
+            confidence=0.0 if analysis_is_placeholder else 1.0,
+            reasoning=(
+                "News sources were retrieved, but earnings and event "
+                "assessment remain placeholder functionality."
+            ),
+            metadata={
+                "retrieval_source": news_data.get("source"),
+                "is_live_news": news_data.get("is_live_news", False),
+                "owner_scope_enforced": news_data.get(
+                    "owner_scope_enforced", False
+                ),
+                "analysis_is_placeholder": analysis_is_placeholder,
+            },
+        )
 
-            return AgentResult.success(
-                data=result,
-                agent=self.name,
-            )
+    def _resolve_company(self, context: AgentContext) -> Any | None:
+        """Resolve company identity from canonical context fields."""
 
-        except Exception as exc:
-            logger.exception(
-                "News analysis failed for %s",
-                company,
-            )
+        direct = getattr(context, "company", None)
+        if direct:
+            return direct
 
-            return AgentResult.failure(
-                error=str(exc),
-                agent=self.name,
-            )
-
-    # ------------------------------------------------------------------
-    # Company resolution
-    # ------------------------------------------------------------------
-
-    def _resolve_company(
-        self,
-        context: AgentContext,
-    ) -> Any:
-        """
-        Resolve company information from AgentContext.
-
-        AgentContext is the canonical source of task data.
-        """
+        ticker = getattr(context, "ticker", None)
+        if ticker:
+            return ticker
 
         data = context.data or {}
+        if isinstance(data, dict):
+            for key in ("company", "ticker", "symbol"):
+                value = data.get(key)
+                if value:
+                    return value
 
-        company = data.get("company")
+        # An ID alone is not a reliable company search term.
+        return None
 
-        if company:
-            return company
-
-        # Some execution flows may provide company_id rather than
-        # a fully hydrated company object.
-        return data.get("company_id")
-
-    # ------------------------------------------------------------------
-    # News retrieval
-    # ------------------------------------------------------------------
-
-    async def _retrieve_news(
-        self,
-        context: AgentContext,
-        company: Any,
-    ) -> Dict[str, Any]:
-        """
-        Retrieve news through the shared service boundary.
-
-        NewsAgent does not directly instantiate a news provider,
-        HTTP client, scraper, MCP client, or retrieval engine.
-        """
-
-        services = context.services
-
-        if services is None:
-            raise RuntimeError(
-                "AgentServices are required for NewsAgent"
-            )
-
-        # Prefer a dedicated news research capability when available.
-        news_research = getattr(
-            services,
-            "news_research",
-            None,
-        )
-
-        if news_research is not None:
-            return await news_research.research(
-                company=company,
-                context=context,
-            )
-
-        # Fall back to the shared retrieval capability.
-        retrieval = getattr(
-            services,
-            "retrieval",
-            None,
-        )
-
-        if retrieval is not None:
-            return await retrieval.retrieve(
-                query=self._build_news_query(company),
-                context=context,
-            )
-
-        # Finally allow the shared tool layer to provide news.
-        tools = getattr(
-            services,
-            "tools",
-            None,
-        )
-
-        if tools is not None:
-            return await tools.execute(
-                tool_name="news_search",
-                arguments={
-                    "company": company,
-                },
-                context=context,
-            )
-
-        raise RuntimeError(
-            "News research/retrieval service is not configured "
-            "in AgentServices."
-        )
-
-    def _build_news_query(
-        self,
-        company: Any,
-    ) -> str:
-        """
-        Build a retrieval query for company news.
-        """
-
+    @staticmethod
+    def _company_label(company: Any) -> str:
         if isinstance(company, dict):
-            name = (
+            value = (
                 company.get("name")
                 or company.get("company_name")
                 or company.get("ticker")
                 or company.get("symbol")
             )
         else:
-            name = str(company)
+            value = company
 
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Company name or ticker is invalid.")
+
+        return value.strip()
+
+    def _build_news_query(self, company: str) -> str:
         return (
-            f"Latest news, earnings announcements, "
-            f"corporate events, regulatory updates and "
-            f"market-moving information for {name}"
+            f"Company news, earnings announcements, corporate events, "
+            f"regulatory updates and market-moving information for {company}"
         )
 
-    # ------------------------------------------------------------------
-    # News synthesis
-    # ------------------------------------------------------------------
+    @staticmethod
+    def _has_usable_items(payload: Any) -> bool:
+        """Return true only when a response contains actual item records."""
 
-    def generate_summary(
-        self,
-        earnings: Dict[str, Any],
-        events: Dict[str, Any],
-    ) -> Dict[str, Any]:
-        """
-        Generate deterministic news summary.
-        """
+        if isinstance(payload, list):
+            return len(payload) > 0
+
+        if not isinstance(payload, dict):
+            return False
+
+        for key in ("news", "items", "articles", "events", "results"):
+            value = payload.get(key)
+            if isinstance(value, list) and value:
+                return True
+
+        return False
+
+    @staticmethod
+    def _normalise_external_result(
+        payload: Any,
+        *,
+        company: str,
+        source: str,
+    ) -> dict[str, Any]:
+        if isinstance(payload, dict):
+            items = []
+            for key in ("news", "items", "articles", "events", "results"):
+                value = payload.get(key)
+                if isinstance(value, list):
+                    items.extend(value)
+
+            return {
+                "company": company,
+                "items": items,
+                "news": payload.get("news", []),
+                "events": payload.get("events", []),
+                "source": source,
+                "is_live_news": False,
+                "owner_scope_enforced": False,
+            }
+
+        if isinstance(payload, list):
+            return {
+                "company": company,
+                "items": payload,
+                "news": payload,
+                "events": [],
+                "source": source,
+                "is_live_news": False,
+                "owner_scope_enforced": False,
+            }
 
         return {
-            "earnings_signal": earnings.get("signal"),
-            "event_risk": events.get("risk"),
-            "market_impact": self.calculate_market_impact(
-                earnings=earnings,
-                events=events,
-            ),
+            "company": company,
+            "items": [],
+            "news": [],
+            "events": [],
+            "source": source,
+            "is_live_news": False,
+            "owner_scope_enforced": False,
         }
 
-    def calculate_market_impact(
+    async def _retrieve_news(
         self,
-        earnings: Dict[str, Any],
-        events: Dict[str, Any],
-    ) -> str:
+        context: AgentContext,
+        company: str,
+    ) -> dict[str, Any]:
         """
-        Calculate deterministic market-impact level.
+        Retrieval order:
+        1. Optional dedicated news research capability.
+        2. Registered company_news tool.
+        3. Tenant-scoped persistent knowledge retrieval.
+
+        No unscoped retrieval method is called.
         """
 
-        score = 0
+        query = self._build_news_query(company)
 
-        if earnings.get("surprise"):
-            score += 1
+        # 1. Optional dedicated news capability.
+        news_research = getattr(self.services, "news_research", None)
+        if news_research is not None:
+            research_method = getattr(news_research, "research", None)
+            if research_method is not None:
+                result = await research_method(
+                    company=company,
+                    context=context,
+                )
+                if self._has_usable_items(result):
+                    return self._normalise_external_result(
+                        result,
+                        company=company,
+                        source="dedicated_news_research",
+                    )
 
-        if events.get("major_event"):
-            score += 1
+        # 2. Registered tool. Its current implementation is a stub,
+        # so an empty result falls through to stored knowledge.
+        tools = self.services.tools
+        if tools is not None and tools.has_tool("company_news"):
+            tool_result = await tools.execute(
+                "company_news",
+                company=company,
+            )
 
-        if score >= 2:
-            return "HIGH"
+            if (
+                isinstance(tool_result, dict)
+                and tool_result.get("success") is True
+            ):
+                output = tool_result.get("output")
+                if self._has_usable_items(output):
+                    return self._normalise_external_result(
+                        output,
+                        company=company,
+                        source="external_news_tool",
+                    )
 
-        if score == 1:
-            return "MEDIUM"
+        # 3. Tenant-scoped retrieval only.
+        retrieval = self.services.retrieval
+        retrieve_for_context = getattr(
+            retrieval,
+            "retrieve_for_context",
+            None,
+        )
 
-        return "LOW"
+        if retrieve_for_context is None:
+            raise RuntimeError(
+                "Context-scoped knowledge retrieval is unavailable."
+            )
+
+        response = await retrieve_for_context(
+            query=query,
+            context=context,
+            top_k=10,
+        )
+
+        items: list[dict[str, Any]] = []
+        for retrieved in getattr(response, "documents", []) or []:
+            document = getattr(retrieved, "document", None)
+            metadata = getattr(retrieved, "metadata", {}) or {}
+
+            item = {
+                "text": getattr(document, "content", None)
+                or getattr(document, "text", None),
+                "document_id": getattr(document, "document_id", None)
+                or getattr(document, "id", None),
+                "title": getattr(document, "title", None),
+                "score": getattr(retrieved, "score", 0.0),
+                "source": getattr(retrieved, "source", None)
+                or "internal_knowledge_base",
+                "metadata": metadata,
+            }
+            items.append(item)
+
+        response_metadata = getattr(response, "metadata", {}) or {}
+
+        return {
+            "company": company,
+            "items": items,
+            "news": items,
+            "events": [],
+            "source": "internal_knowledge_base",
+            "is_live_news": False,
+            "owner_scope_enforced": bool(
+                response_metadata.get("owner_scope_enforced", False)
+            ),
+            "notice": (
+                "Stored knowledge evidence only. This is not a live news feed."
+            ),
+            "retrieval_metadata": response_metadata,
+        }

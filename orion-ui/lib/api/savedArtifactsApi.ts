@@ -1,3 +1,4 @@
+import { authenticatedFetch } from "./client";
 import type {
   SaveArtifactRequest,
   SaveArtifactResponse,
@@ -193,7 +194,7 @@ async function request<T>(
 
   try {
     response =
-      await fetch(
+      await authenticatedFetch(
         url,
         {
           ...options,
@@ -225,7 +226,7 @@ async function request<T>(
 
     throw new Error(
       `Unable to reach the Orion backend at ${url}. ` +
-        "Make sure FastAPI is running on port 8000.",
+        "Check NEXT_PUBLIC_API_URL and make sure the FastAPI backend is running.",
     );
   }
 

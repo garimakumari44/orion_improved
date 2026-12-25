@@ -76,6 +76,34 @@ class RetrievalPlan:
 
     use_graph_expansion: bool = False
 
+    # Supported retrieval-manager execution switches.
+    use_hybrid: bool = True
+    use_graph: bool = False
+    use_metadata: bool = False
+    use_temporal: bool = False
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "mode": self.mode.value,
+            "retrievers": list(self.retrievers),
+            "top_k": self.top_k,
+            "rerank": self.rerank,
+            "compress_context": self.compress_context,
+            "use_query_expansion": self.use_query_expansion,
+            "use_hyde": self.use_hyde,
+            "use_graph_expansion": self.use_graph_expansion,
+            "use_memory": False,
+            "memory_types": [],
+            "use_web": False,
+            "use_hybrid": self.use_hybrid,
+            "use_graph": self.use_graph,
+            "use_metadata": self.use_metadata,
+            "use_temporal": self.use_temporal,
+            "filters": dict(self.filters),
+            "retrieval_steps": list(self.retrieval_steps),
+            "metadata": dict(self.metadata),
+        }
+
     # -----------------------------
     # Memory
     # -----------------------------
@@ -125,6 +153,57 @@ class RetrievalPlanner:
         RetrievalPlan
     """
 
+
+    def plan(self, request, analysis: QueryAnalysis) -> RetrievalPlan:
+        """Create a plan compatible with the currently supported retrievers."""
+        plan = self.create_plan(analysis)
+
+        # Personal memory and external web retrieval are disabled.
+        plan.use_memory = False
+        plan.memory_types = []
+        plan.use_web = False
+
+        # The lower-level manager currently supports hybrid, graph,
+        # metadata filtering, and temporal ranking.
+        plan.use_graph = (
+            plan.mode == RetrievalMode.GRAPH
+            or plan.mode == RetrievalMode.MULTI_STAGE
+            or "graph" in plan.retrievers
+        )
+        plan.use_metadata = bool(plan.use_metadata_filters)
+        plan.use_temporal = bool(analysis.has_temporal_reference)
+
+        plan.use_hybrid = (
+            plan.mode != RetrievalMode.NONE
+        )
+
+        if plan.mode in (RetrievalMode.WEB, RetrievalMode.MEMORY,
+                         RetrievalMode.MEMORY_HYBRID):
+            plan.mode = (
+                RetrievalMode.MULTI_STAGE
+                if plan.use_graph
+                else RetrievalMode.HYBRID
+            )
+
+        supported = {"dense", "sparse", "keyword", "graph", "hybrid"}
+        plan.retrievers = [
+            name for name in plan.retrievers
+            if name in supported
+        ]
+        plan.retrievers = [
+            name for name in plan.retrievers
+            if name not in {"memory", "web", "code"}
+        ]
+
+        if plan.use_hybrid and "hybrid" not in plan.retrievers:
+            plan.retrievers.append("hybrid")
+        if plan.use_graph and "graph" not in plan.retrievers:
+            plan.retrievers.append("graph")
+
+        plan.metadata["personal_memory"] = "disabled_pending_user_isolation"
+        plan.metadata["external_web"] = "not_configured"
+
+        return plan
 
     def create_plan(
         self,

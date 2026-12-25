@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends
+from app.core.dependencies import get_current_active_user
 
 from app.db.models.request import QueryRequest
 from app.db.models.response import QueryResponse
@@ -44,6 +45,7 @@ def get_orchestration_service():
 @api_router.post("/query", response_model=QueryResponse)
 async def process_query(
     request: QueryRequest,
+    current_user = Depends(get_current_active_user),
     planner_service = Depends(get_planner_service),
     orchestration_service = Depends(get_orchestration_service),
 ):
@@ -103,11 +105,7 @@ async def process_query(
             "conversation_id",
             None
         ),
-        user_id=getattr(
-            request,
-            "user_id",
-            None
-        ),
+        user_id=current_user.id,
     )
 
 

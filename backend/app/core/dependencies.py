@@ -127,6 +127,7 @@ from app.db.models.user import Users
 # ============================================================
 
 from app.repositories.company_repository import CompanyRepository
+from app.repositories.knowledge_repository import KnowledgeRepository
 
 
 # ============================================================
@@ -188,8 +189,6 @@ from app.adaptive_retrieval.manager import (
 # ============================================================
 # Memory / MCP / Orchestration
 # ============================================================
-
-from app.memory.manager import MemoryManager
 
 from app.mcp.manager import MCPManager
 
@@ -382,24 +381,6 @@ async def get_retrieval_manager(
         request,
         "retrieval_manager",
         AdaptiveRetrievalManager,
-    )
-
-
-# ============================================================
-# Memory
-# ============================================================
-
-async def get_memory_manager(
-    request: Request,
-) -> MemoryManager:
-    """
-    Return the canonical shared MemoryManager.
-    """
-
-    return _get_state_service(
-        request,
-        "memory_manager",
-        MemoryManager,
     )
 
 
@@ -628,6 +609,13 @@ async def get_planner(
 # ============================================================
 # Request-Scoped CompanyRepository
 # ============================================================
+
+async def get_knowledge_repository(
+    db: DBSession,
+) -> KnowledgeRepository:
+    """Return a request-scoped knowledge repository."""
+    return KnowledgeRepository(db)
+
 
 async def get_company_repository(
     db: DBSession,

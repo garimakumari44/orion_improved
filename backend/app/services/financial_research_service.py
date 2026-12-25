@@ -346,6 +346,36 @@ class FinancialResearchService:
             )
 
         # =====================================================
+        # Validate provider company identity before normalization
+        # =====================================================
+
+        if ticker:
+            expected_ticker = str(ticker).strip().upper()
+
+            for identity_field in (
+                "ticker",
+                "symbol",
+                "stock_symbol",
+            ):
+                provider_ticker = data.get(identity_field)
+
+                if provider_ticker is None:
+                    continue
+
+                actual_ticker = str(provider_ticker).strip().upper()
+
+                if not actual_ticker:
+                    continue
+
+                if actual_ticker != expected_ticker:
+                    raise ValueError(
+                        "Financial provider ticker mismatch: "
+                        f"requested {expected_ticker!r}, "
+                        f"received {actual_ticker!r} "
+                        f"in field {identity_field!r}."
+                    )
+
+        # =====================================================
         # Defensive JSON-safe sanitization
         # =====================================================
 
@@ -1160,11 +1190,28 @@ class FinancialResearchService:
         Invalid values are replaced with an empty list.
         """
 
-        if isinstance(
-            value,
-            (dict, list),
-        ):
+        if isinstance(value, dict):
             return value
+
+        if isinstance(value, list):
+            valid_rows = [
+                row
+                for row in value
+                if isinstance(row, dict)
+            ]
+
+            rejected_count = len(value) - len(valid_rows)
+
+            if rejected_count:
+                logger.warning(
+                    "Discarded malformed rows from financial statement | "
+                    "field=%s | rejected=%s | total=%s",
+                    field_name,
+                    rejected_count,
+                    len(value),
+                )
+
+            return valid_rows
 
         if value is None:
             return []

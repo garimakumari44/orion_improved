@@ -1,4 +1,4 @@
-from app.tools.base_tool import BaseTool
+from app.tools.base.base_tool import BaseTool
 from app.orchestration.capability import Capability
 
 

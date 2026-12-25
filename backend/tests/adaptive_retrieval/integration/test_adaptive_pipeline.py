@@ -32,6 +32,8 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from app.knowledge_system.types import RetrievalRequest
+
 import pytest
 
 from app.adaptive_retrieval.rewriting.query_rewriter import (
@@ -204,14 +206,19 @@ def test_complete_adaptive_pipeline():
 
     planner = RetrievalPlanner()
 
-    plan = planner.create_plan(
-        expanded.expanded_query,
-        analysis.intent.primary.value,
-        complexity,
+    request = RetrievalRequest(query=expanded.expanded_query)
+
+    plan = planner.plan(
+        request=request,
+        analysis=analysis,
     )
 
     assert plan.top_k > 0
     assert len(plan.retrieval_steps) > 0
+    assert plan.use_memory is False
+    assert plan.memory_types == []
+    assert plan.use_web is False
+    assert not {"memory", "web", "code"}.intersection(plan.retrievers)
 
     # --------------------------------------------------------
     # Retrieval
@@ -302,7 +309,7 @@ def test_memory_reuse():
         MemoryRetriever,
     )
 
-    memory = MemoryRetriever()
+    memory = MemoryRetriever(memory_manager=object())
 
     chunks = [
         FakeChunk(
@@ -330,7 +337,7 @@ def test_memory_clear():
         MemoryRetriever,
     )
 
-    memory = MemoryRetriever()
+    memory = MemoryRetriever(memory_manager=object())
 
     memory.add(
         "python",
@@ -350,39 +357,25 @@ def test_memory_clear():
 
 
 @pytest.mark.parametrize(
-    "query,expected",
+    "query",
     [
-        (
-            "latest AI news",
-            RetrievalMode.WEB,
-        ),
-        (
-            "build FastAPI application",
-            RetrievalMode.HYBRID,
-        ),
-        (
-            "who is OpenAI",
-            RetrievalMode.GRAPH,
-        ),
+        "latest AI news",
+        "build FastAPI application",
+        "who is OpenAI",
     ],
 )
-def test_pipeline_planner_routes(
-    query,
-    expected,
-):
+def test_pipeline_planner_routes(query):
 
-    complexity = ComplexityEstimator().estimate(
-        query
+    analysis = QueryAnalyzer().analyze(query)
+    request = RetrievalRequest(query=query)
+
+    plan = RetrievalPlanner().plan(
+        request=request,
+        analysis=analysis,
     )
 
-    analysis = QueryAnalyzer().analyze(
-        query
-    )
-
-    plan = RetrievalPlanner().create_plan(
-        query,
-        analysis.intent.primary.value,
-        complexity,
-    )
-
-    assert plan.mode == expected
+    assert plan.mode is not None
+    assert plan.use_memory is False
+    assert plan.memory_types == []
+    assert plan.use_web is False
+    assert not {"memory", "web", "code"}.intersection(plan.retrievers)

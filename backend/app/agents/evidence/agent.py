@@ -450,11 +450,54 @@ class EvidenceAgent(BaseAgent):
                 financial_metrics,
                 dict,
             ):
+                retrieval_id = None
+
+                if agent_name == "financial":
+                    financial_data = result_data.get("financial_data")
+
+                    observations = result_data.get("financial_observations")
+                    if not isinstance(observations, list):
+                        observations = (
+                            financial_data.get("financial_observations")
+                            if isinstance(financial_data, dict)
+                            else None
+                        )
+
+                    if isinstance(observations, list) and observations:
+                        retrieval_ids = {
+                            observation.get("retrieval_id").strip()
+                            for observation in observations
+                            if isinstance(observation, dict)
+                            and isinstance(
+                                observation.get("retrieval_id"),
+                                str,
+                            )
+                            and observation.get("retrieval_id").strip()
+                        }
+
+                        if len(retrieval_ids) == 1:
+                            retrieval_id = next(iter(retrieval_ids))
+
+                    else:
+                        retrieval_id = result_data.get("retrieval_id")
+
                 self._extract_metric_claims(
                     claims=claims,
                     seen=seen,
                     metrics=financial_metrics,
                     agent_name=agent_name,
+                    ticker=(
+                        result_data.get("ticker")
+                        if agent_name == "financial"
+                        else None
+                    ),
+                    retrieval_id=retrieval_id,
+                    observations=(
+                        observations
+                        if agent_name == "financial"
+                        and isinstance(observations, list)
+                        else None
+                    ),
                 )
 
             # -------------------------------------------------
@@ -656,6 +699,9 @@ class EvidenceAgent(BaseAgent):
         seen: set[str],
         metrics: dict[str, Any],
         agent_name: str,
+        ticker: str | None = None,
+        retrieval_id: str | None = None,
+        observations: list[dict[str, Any]] | None = None,
     ) -> None:
         """
         Convert important structured financial metrics into
@@ -712,13 +758,70 @@ class EvidenceAgent(BaseAgent):
                 "value": value,
             }
 
-            key = text.lower()
+            if isinstance(ticker, str) and ticker.strip():
+                claim["ticker"] = ticker.strip()
 
-            if key not in seen:
-                seen.add(key)
-                claims.append(
-                    claim
-                )
+            if isinstance(retrieval_id, str) and retrieval_id.strip():
+                claim["retrieval_id"] = retrieval_id.strip()
+
+            # Provenance is attached only when the observation set belongs
+            # to one unambiguous retrieval snapshot.
+            observation_snapshot_ids = {
+                item.get("retrieval_id").strip()
+                for item in (observations or [])
+                if isinstance(item, dict)
+                and isinstance(item.get("retrieval_id"), str)
+                and item.get("retrieval_id").strip()
+            }
+
+            observations_are_unambiguous = (
+                len(observation_snapshot_ids) <= 1
+            )
+
+            if (
+                isinstance(observations, list)
+                and isinstance(ticker, str)
+                and observations_are_unambiguous
+            ):
+                matching = [
+                    item for item in observations
+                    if isinstance(item, dict)
+                    and item.get("metric") == metric_name
+                    and isinstance(item.get("ticker"), str)
+                    and item["ticker"].strip().casefold() == ticker.strip().casefold()
+                    and item.get("value") == value
+                ]
+
+                provenance = {
+                    (
+                        item.get("source_id"),
+                        item.get("source_url"),
+                        item.get("provider"),
+                        item.get("retrieval_id"),
+                    )
+                    for item in matching
+                    if any(
+                        isinstance(item.get(key), str) and item[key].strip()
+                        for key in ("source_id", "source_url", "provider", "retrieval_id")
+                    )
+                }
+
+                if len(provenance) == 1:
+                    source_id, source_url, provider, observation_retrieval_id = next(iter(provenance))
+                    if source_id:
+                        claim["source_id"] = source_id
+                    if source_url:
+                        claim["source_url"] = source_url
+                    if provider:
+                        claim["provider"] = provider
+                    if observation_retrieval_id:
+                        claim["retrieval_id"] = observation_retrieval_id
+
+            EvidenceAgent._append_unique_claim(
+                claims,
+                seen,
+                claim,
+            )
 
     # =========================================================
     # Unique Claims
@@ -731,14 +834,9 @@ class EvidenceAgent(BaseAgent):
         claim: dict[str, Any],
     ) -> None:
 
-        text = claim.get(
-            "text"
-        )
+        text = claim.get("text")
 
-        if not isinstance(
-            text,
-            str,
-        ):
+        if not isinstance(text, str):
             return
 
         key = text.strip().lower()
@@ -747,14 +845,53 @@ class EvidenceAgent(BaseAgent):
             return
 
         if key in seen:
+            existing = next(
+                (
+                    item for item in claims
+                    if isinstance(item.get("text"), str)
+                    and item["text"].strip().lower() == key
+                ),
+                None,
+            )
+
+            if existing is None:
+                return
+
+            conflicts = existing.setdefault(
+                "_claim_metadata_conflicts",
+                {},
+            )
+
+            for field, incoming_value in claim.items():
+                if field == "text" or incoming_value is None:
+                    continue
+
+                if field not in existing:
+                    existing[field] = incoming_value
+                    continue
+
+                existing_value = existing[field]
+
+                if (
+                    field in {"metric", "value"}
+                    and existing_value is not None
+                    and existing_value != incoming_value
+                ):
+                    values = conflicts.setdefault(
+                        field,
+                        [existing_value],
+                    )
+
+                    if incoming_value not in values:
+                        values.append(incoming_value)
+
+            if not conflicts:
+                existing.pop("_claim_metadata_conflicts", None)
+
             return
 
         seen.add(key)
-
-        claims.append(
-            claim
-        )
-
+        claims.append(claim)
     # =========================================================
     # Evidence Collection
     # =========================================================
@@ -985,6 +1122,16 @@ class EvidenceAgent(BaseAgent):
                         normalized,
                     )
 
+            # Source records carry provenance metadata, not passage evidence.
+            source_records = result_data.get("source_records", [])
+            if isinstance(source_records, list):
+                for source in source_records:
+                    normalized = self._normalize_source(
+                        source=source,
+                        agent_name=agent_name,
+                    )
+                    self._append_source(sources, seen, normalized)
+
         return sources
 
     # =========================================================
@@ -1052,7 +1199,8 @@ class EvidenceAgent(BaseAgent):
 
         identity = (
             str(
-                source.get("url")
+                source.get("source_id")
+                or source.get("url")
                 or source.get("name")
                 or source.get("provider")
                 or source

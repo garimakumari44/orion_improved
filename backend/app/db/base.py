@@ -1,15 +1,13 @@
 ﻿"""
-app/db/base.py
-
 Central SQLAlchemy model registry.
 
-All ORM models must be imported here so that they are registered
+All ORM models must be imported here so they are registered
 with Base.metadata and discovered by Alembic.
 """
 
 from app.db.database import Base
 
-# Core models
+# Core
 from app.db.models.user import Users
 from app.db.models.refresh_session import RefreshSession
 from app.db.models.company import Company
@@ -26,7 +24,9 @@ from app.db.models.research import Research
 from app.db.models.research_execution import ResearchExecution
 from app.db.models.research_result import ResearchResult
 
-
+# Knowledge storage
+from app.db.models.knowledge_document import KnowledgeDocument
+from app.db.models.knowledge_chunk import KnowledgeChunk
 
 __all__ = [
     "Base",
@@ -39,6 +39,6 @@ __all__ = [
     "Research",
     "ResearchExecution",
     "ResearchResult",
-    
+    "KnowledgeDocument",
+    "KnowledgeChunk",
 ]
-

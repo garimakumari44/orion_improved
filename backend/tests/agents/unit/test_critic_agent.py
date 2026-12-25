@@ -1,262 +1,326 @@
-"""
-Unit tests for CriticAgent.
-"""
-
-from __future__ import annotations
+from types import SimpleNamespace
 
 import pytest
 
-from app.agents.critic.critic_agent import CriticAgent
 from app.agents.base.agent_context import AgentContext
+from app.agents.base.agent_result import AgentResult, AgentStatus
+from app.agents.base.agent_services import AgentServices
+from app.agents.critic.agent import CriticAgent
 
 
-@pytest.fixture
-def agent() -> CriticAgent:
-    """Return a CriticAgent instance."""
-    return CriticAgent()
+def make_services():
+    return AgentServices(
+        llm=SimpleNamespace(),
+        knowledge=SimpleNamespace(),
+        retrieval=SimpleNamespace(),
+        memory=SimpleNamespace(),
+        tools=SimpleNamespace(),
+        mcp=SimpleNamespace(),
+        orchestration=SimpleNamespace(),
+    )
 
 
-@pytest.fixture
-def context() -> AgentContext:
-    """Return a default AgentContext."""
+class FakeVerifier:
+    def __init__(self, result=None):
+        self.calls = []
+        self.result = result or {
+            "total_claims": 1,
+            "verified_claims": 1,
+            "verification_score": 1.0,
+            "results": [],
+        }
+
+    async def verify(self, claims, context=None):
+        self.calls.append((claims, context))
+        return self.result
+
+
+class FakeHallucinationDetector:
+    def __init__(self, result=None):
+        self.calls = []
+        self.result = result or {
+            "score": 0.0,
+            "risk": "low",
+            "issues": [],
+        }
+
+    async def detect(self, research_output, context=None):
+        self.calls.append((research_output, context))
+        return self.result
+
+
+def make_agent():
+    services = make_services()
+    verifier = FakeVerifier()
+    detector = FakeHallucinationDetector()
+
+    agent = CriticAgent(
+        services=services,
+        verifier=verifier,
+        hallucination_detector=detector,
+    )
+    return agent, services, verifier, detector
+
+
+def make_context(services, data=None):
     return AgentContext(
-        query="Review this response.",
-        task="Quality review",
-        metadata={},
+        query="Evaluate the research output",
+        task_id="critic-task-001",
+        task_type="research_critique",
+        services=services,
+        data=data or {},
     )
 
 
-# ---------------------------------------------------------------------
-# Initialization
-# ---------------------------------------------------------------------
+def financial_claim(value=150.0, **overrides):
+    claim = {
+        "text": "The current share price is 150 USD.",
+        "metric": "current_price",
+        "value": value,
+        "ticker": "ACME",
+        "retrieval_id": "snapshot-001",
+        "source_agent": "financial",
+        "field": "financial_metrics",
+        "unit": "USD",
+    }
+    claim.update(overrides)
+    return claim
 
 
-def test_initialization(agent: CriticAgent) -> None:
-    """Agent should initialize correctly."""
+def financial_observation(value=150.0, **overrides):
+    observation = {
+        "metric": "current_price",
+        "value": value,
+        "ticker": "ACME",
+        "retrieval_id": "snapshot-001",
+        "provider": "yahoo_finance",
+        "operation": "overview",
+        "source_id": "yahoo_finance:acme:overview:snapshot-001",
+        "unit": "USD",
+    }
+    observation.update(overrides)
+    return observation
 
-    assert agent.name == "critic"
-    assert agent.description == (
-        "Evaluates and critiques outputs from other agents."
-    )
 
-    expected = {
-        "quality_review",
-        "consistency_check",
-        "completeness_check",
-        "feedback_generation",
-        "scoring",
+def test_initialization_uses_canonical_services_and_metadata():
+    agent, services, _, _ = make_agent()
+
+    assert agent.services is services
+    assert agent.agent_id == "critic"
+    assert agent.category == "research"
+    assert agent.display_name == "Research Critic Agent"
+    assert set(agent.capabilities) == {
+        "research.critique",
+        "research.verification",
+        "research.hallucination_detection",
+        "research.quality_control",
     }
 
-    assert set(agent.capabilities) == expected
 
+def test_financial_claim_matches_provenance_backed_observation():
+    agent, _, _, _ = make_agent()
 
-# ---------------------------------------------------------------------
-# Capability checks
-# ---------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "capability",
-    [
-        "quality_review",
-        "consistency_check",
-        "completeness_check",
-        "feedback_generation",
-        "scoring",
-    ],
-)
-def test_supports_known_capabilities(
-    agent: CriticAgent,
-    capability: str,
-) -> None:
-    """supports() should return True for supported capabilities."""
-
-    assert agent.supports(capability)
-
-
-def test_supports_unknown_capability(
-    agent: CriticAgent,
-) -> None:
-    """Unknown capability should return False."""
-
-    assert not agent.supports("translation")
-
-
-# ---------------------------------------------------------------------
-# review()
-# ---------------------------------------------------------------------
-
-
-def test_review_empty_content(
-    agent: CriticAgent,
-) -> None:
-    """Empty content should receive a zero score."""
-
-    result = agent.review("")
-
-    assert result["score"] == 0
-    assert result["summary"] == "No content to review."
-    assert result["issues"] == ["Empty response."]
-    assert result["strengths"] == []
-    assert result["suggestions"] == [
-        "Generate a meaningful response."
-    ]
-
-
-def test_review_short_content(
-    agent: CriticAgent,
-) -> None:
-    """Short responses should receive deductions."""
-
-    result = agent.review("This is short.")
-
-    assert result["score"] == 70
-    assert "Response is very short." in result["issues"]
-    assert "Limited amount of information." in result["issues"]
-
-    assert (
-        "Provide more detailed explanations."
-        in result["suggestions"]
-    )
-    assert (
-        "Expand important sections."
-        in result["suggestions"]
+    result = agent._check_financial_data_consistency(
+        [financial_claim()],
+        {"financial_observations": [financial_observation()]},
     )
 
-    assert result["summary"] == "The response can be improved."
+    assert result["total_claims"] == 1
+    assert result["summary"]["consistent"] == 1
+    assert result["results"][0]["status"] == "consistent"
 
 
-def test_review_long_content(
-    agent: CriticAgent,
-) -> None:
-    """Long responses should receive a high score."""
+def test_financial_claim_mismatch_is_reported():
+    agent, _, _, _ = make_agent()
 
-    content = " ".join(["excellent"] * 50)
+    result = agent._check_financial_data_consistency(
+        [financial_claim(value=155.0)],
+        {"financial_observations": [financial_observation(value=150.0)]},
+    )
 
-    result = agent.review(content)
-
-    assert result["score"] == 100
-    assert result["issues"] == []
-    assert result["suggestions"] == []
-    assert result["summary"] == "The response is acceptable."
-
-    assert "Response is readable." in result["strengths"]
-    assert "Content is syntactically valid." in result["strengths"]
+    assert result["summary"]["mismatch"] == 1
+    assert result["results"][0]["reason"] == "claim_observation_mismatch"
 
 
-# ---------------------------------------------------------------------
-# execute()
-# ---------------------------------------------------------------------
+def test_financial_claim_without_matching_snapshot_abstains():
+    agent, _, _, _ = make_agent()
+
+    result = agent._check_financial_data_consistency(
+        [financial_claim()],
+        {
+            "financial_observations": [
+                financial_observation(retrieval_id="different-snapshot")
+            ]
+        },
+    )
+
+    assert result["summary"]["insufficient_data"] == 1
+    assert result["results"][0]["reason"] == "no_matching_observations"
+
+
+def test_financial_observation_with_invalid_source_id_is_not_trusted():
+    agent, _, _, _ = make_agent()
+
+    result = agent._check_financial_data_consistency(
+        [financial_claim()],
+        {
+            "financial_observations": [
+                financial_observation(source_id="unverified-provider-record")
+            ]
+        },
+    )
+
+    assert result["summary"]["insufficient_data"] == 1
+    assert result["results"][0]["reason"] == "no_matching_observations"
+
+
+def test_financial_claim_with_different_unit_is_not_compared():
+    agent, _, _, _ = make_agent()
+
+    result = agent._check_financial_data_consistency(
+        [financial_claim(unit="EUR")],
+        {"financial_observations": [financial_observation(unit="USD")]},
+    )
+
+    assert result["summary"]["insufficient_data"] == 1
+    assert result["results"][0]["reason"] == "claim_observation_unit_mismatch"
+
+
+def test_financial_claim_with_missing_retrieval_identity_abstains():
+    agent, _, _, _ = make_agent()
+
+    result = agent._check_financial_data_consistency(
+        [financial_claim(retrieval_id=None)],
+        {"financial_observations": [financial_observation()]},
+    )
+
+    assert result["summary"]["insufficient_data"] == 1
+    assert result["results"][0]["reason"] == "missing_claim_identity"
 
 
 @pytest.mark.asyncio
-async def test_execute_with_metadata_output(
-    agent: CriticAgent,
-    context: AgentContext,
-) -> None:
-    """execute() should review metadata['output'] first."""
+async def test_analyze_delegates_verification_and_hallucination_detection():
+    agent, _, verifier, detector = make_agent()
+    context = SimpleNamespace()
 
-    context.metadata["output"] = " ".join(["good"] * 50)
+    research_output = {
+        "claims": [
+            {
+                "text": "Revenue increased by 10% year over year.",
+                "source_agent": "financial",
+            }
+        ],
+        "sources": [{"source_id": "source-001"}],
+    }
 
-    result = await agent.execute(context)
+    result = await agent.analyze(research_output, context)
 
-    assert result["success"] is True
-    assert result["status"] == "success"
     assert result["agent"] == "critic"
-    assert result["task"] == context.task
-
-    review = result["review"]
-
-    assert review["score"] == 100
+    assert result["status"] == "completed"
+    assert len(verifier.calls) == 1
+    assert verifier.calls[0][1] is context
+    assert len(detector.calls) == 1
+    assert detector.calls[0][0] is research_output
+    assert detector.calls[0][1] is context
+    assert result["metadata"]["critic_version"] == "passage_v2"
+    assert result["quality"]["verification_is_factual_accuracy"] is False
 
 
 @pytest.mark.asyncio
-async def test_execute_falls_back_to_task(
-    agent: CriticAgent,
-) -> None:
-    """execute() should fall back to task when metadata is empty."""
+async def test_run_returns_agent_result_and_stores_analysis_in_context():
+    agent, services, verifier, detector = make_agent()
 
-    context = AgentContext(
-        query="query",
-        task="This is a review task.",
-        metadata={},
+    context = make_context(
+        services,
+        data={
+            "claims": [
+                {
+                    "text": "Revenue increased by 10% year over year.",
+                    "source_agent": "financial",
+                }
+            ],
+            "sources": [{"source_id": "source-001"}],
+        },
     )
-
-    result = await agent.execute(context)
-
-    assert result["success"] is True
-    assert result["review"]["score"] > 0
-
-
-@pytest.mark.asyncio
-async def test_execute_falls_back_to_query(
-    agent: CriticAgent,
-) -> None:
-    """execute() should use query when task is missing."""
-
-    context = AgentContext(
-        query="Only query available.",
-        task="",
-        metadata={},
-    )
-
-    result = await agent.execute(context)
-
-    assert result["success"] is True
-    assert result["task"] == "Only query available."
-
-
-# ---------------------------------------------------------------------
-# validate()
-# ---------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_validate_accepts_dict(
-    agent: CriticAgent,
-) -> None:
-    """validate() should accept dictionaries."""
-
-    assert await agent.validate({}) is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "value",
-    [
-        [],
-        "",
-        None,
-        123,
-        3.14,
-        object(),
-    ],
-)
-async def test_validate_rejects_non_dict(
-    agent: CriticAgent,
-    value,
-) -> None:
-    """validate() should reject non-dictionaries."""
-
-    assert await agent.validate(value) is False
-
-
-# ---------------------------------------------------------------------
-# run()
-# ---------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_run(
-    agent: CriticAgent,
-    context: AgentContext,
-) -> None:
-    """run() should delegate to execute()."""
-
-    context.metadata["output"] = " ".join(["quality"] * 50)
 
     result = await agent.run(context)
 
-    assert result["success"] is True
-    assert result["agent"] == "critic"
-    assert "review" in result
+    assert isinstance(result, AgentResult)
+    assert result.agent_name == "critic"
+    assert result.status == AgentStatus.COMPLETED
+    assert result.confidence == 0.0
+    assert result.metadata["confidence_calibrated"] is False
+    assert context.get_data("critic") == result.data
+    assert context.get_data("critic_analysis") == result.data
+    assert len(verifier.calls) == 1
+    assert len(detector.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_run_without_research_output_returns_failure_result():
+    agent, services, verifier, detector = make_agent()
+    context = make_context(services)
+
+    result = await agent.run(context)
+
+    assert isinstance(result, AgentResult)
+    assert result.status == AgentStatus.FAILED
+    assert result.error
+    assert verifier.calls == []
+    assert detector.calls == []
+
+
+@pytest.mark.asyncio
+async def test_run_passes_serialized_agent_results_into_analysis():
+    agent, services, verifier, detector = make_agent()
+
+    context = make_context(
+        services,
+        data={
+            "agent_results": {
+                "financial": {
+                    "agent_name": "financial",
+                    "status": "completed",
+                    "data": {
+                        "claims": [
+                            {
+                                "text": "Revenue increased by 10% year over year.",
+                                "source_agent": "financial",
+                            }
+                        ]
+                    },
+                }
+            }
+        },
+    )
+
+    result = await agent.run(context)
+
+    assert isinstance(result, AgentResult)
+    assert result.status == AgentStatus.COMPLETED
+    assert len(verifier.calls) == 1
+    assert len(detector.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_verification_failure_is_normalized_by_run():
+    class BrokenVerifier:
+        async def verify(self, claims, context=None):
+            raise RuntimeError("verification unavailable")
+
+    services = make_services()
+    agent = CriticAgent(
+        services=services,
+        verifier=BrokenVerifier(),
+        hallucination_detector=FakeHallucinationDetector(),
+    )
+    context = make_context(
+        services,
+        data={"claims": [{"text": "A test claim."}]},
+    )
+
+    result = await agent.run(context)
+
+    assert isinstance(result, AgentResult)
+    assert result.status == AgentStatus.FAILED
+    assert "verification unavailable" in str(result.error)

@@ -1,4 +1,4 @@
-import { apiClient } from "@/lib/api/client";
+import { apiClient, authenticatedFetch } from "@/lib/api/client";
 import type {
   ApiCompanySearchResult,
   ApiResearchResult,
@@ -182,7 +182,7 @@ export async function searchCompanies(
     Math.max(1, Math.floor(limit)),
   );
 
-  const response = await fetch(
+  const response = await authenticatedFetch(
     buildApiUrl(
       `/research/companies/search?q=${encodeURIComponent(
         normalizedQuery,
@@ -252,7 +252,7 @@ export async function getResearchStatus(
 ): Promise<ResearchStatusResponse> {
   const id = assertResearchId(researchId);
 
-  const response = await fetch(
+  const response = await authenticatedFetch(
     buildApiUrl(`/research/status/${id}`),
     {
       method: "GET",
@@ -295,7 +295,7 @@ export async function getResearch(
 ): Promise<ApiResearchResult> {
   const id = assertResearchId(researchId);
 
-  const response = await fetch(
+  const response = await authenticatedFetch(
     buildApiUrl(`/research/${id}/results`),
     {
       method: "GET",

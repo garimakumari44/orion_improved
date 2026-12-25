@@ -607,14 +607,27 @@ class DCFModel:
             "growth_rate": self.growth_rate,
             "discount_rate": self.discount_rate,
             "terminal_growth": self.terminal_growth,
+            "equity_value_bridge": {
+                "method": "enterprise_value_equals_equity_value",
+                "debt_adjustment_included": False,
+                "cash_adjustment_included": False,
+                "minority_interest_adjustment_included": False,
+            },
         }
 
-        # Validate assumptions before constructing the result.
-        for name, value in assumptions.items():
+        # Validate numeric assumptions before constructing the result.
+        for name in (
+            "growth_rate",
+            "discount_rate",
+            "terminal_growth",
+        ):
             self._validate_finite(
-                value,
+                assumptions[name],
                 f"assumption.{name}",
             )
+
+        # The equity_value_bridge entry is structured metadata,
+        # not a numeric model assumption.
 
         # =====================================================
         # Final DCFResult

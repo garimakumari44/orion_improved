@@ -1,4 +1,4 @@
-
+﻿
 """
 app/services/company_research_service.py
 
@@ -1252,20 +1252,17 @@ class CompanyResearchService:
         ticker: str | None,
     ) -> Any | None:
         """
-        Select the provider result that best matches
-        the requested company.
+        Select the provider result that best matches the requested company.
 
         Company research is NAME-FIRST.
 
-        Priority:
+        Matching policy:
+            1. Prefer an exact company-name match.
+            2. Accept an exact ticker match only when the provider does not
+               supply a conflicting company name.
+            3. Reject results with no matching identity signal.
 
-            1. Exact company name
-            2. Exact legal/company name
-            3. Exact ticker, if available
-            4. Provider ranking order
-
-        Ticker is optional and is never required for
-        company research.
+        Ticker is optional. Provider ranking alone is not identity evidence.
         """
 
         if not results:
@@ -1345,6 +1342,22 @@ class CompanyResearchService:
                 if not result_ticker:
                     continue
 
+                result_name = (
+                    data.get("company_name")
+                    or data.get("name")
+                    or data.get("company")
+                    or data.get("legal_name")
+                )
+
+                # An explicit company-name conflict invalidates
+                # ticker-only matching.
+                if normalized_name and result_name:
+                    if (
+                        self._normalize_string(str(result_name))
+                        != normalized_name
+                    ):
+                        continue
+
                 if (
                     self._normalize_string(
                         str(result_ticker)
@@ -1357,7 +1370,7 @@ class CompanyResearchService:
         # Pass 3 — provider-ranked first result
         # =====================================================
 
-        return results[0]
+        return None
 
     # =========================================================
     # Provider Data Merge

@@ -1,35 +1,20 @@
 import pytest
 
-from app.orchestration.orchestration_service import OrchestrationService
-from app.orchestration.tool_selector import ToolSelector
-from app.orchestration.tool_executor import ToolExecutor
-from app.orchestration.health_monitor import HealthMonitor
-from app.orchestration.policies import PolicyEngine
 from app.orchestration.capability import Capability
+from app.orchestration.health_monitor import HealthMonitor
+from app.orchestration.orchestration_service import OrchestrationService
+from app.orchestration.policies import PolicyEngine
+from app.orchestration.tool_registry import ToolRegistry
+from app.orchestration.tool_selector import ToolSelector
 
 
-@pytest.mark.asyncio
-async def test_tool_not_found(tool_registry):
-    """
-    If no tool exists for a capability,
-    the orchestration service should fail immediately.
-    """
-
-    selector = ToolSelector(tool_registry)
-    executor = ToolExecutor()
-    health_monitor = HealthMonitor()
-    policy_engine = PolicyEngine()
-
+def test_tool_not_found(tool_registry):
     service = OrchestrationService(
         registry=tool_registry,
-        selector=selector,
-        executor=executor,
-        health_monitor=health_monitor,
-        policy_engine=policy_engine,
+        selector=ToolSelector(tool_registry),
+        health_monitor=HealthMonitor(),
+        policy_engine=PolicyEngine(),
     )
 
     with pytest.raises(ValueError, match="No tool supports"):
-        await service.execute(
-            Capability.WEB_SEARCH,
-            query="OpenAI",
-        )
+        service.select_tool(Capability.WEB_SEARCH)

@@ -14,14 +14,12 @@ from app.knowledge_system.manager import KnowledgeSystem
 from app.knowledge_system.models.chunk import Chunk
 
 # Memory
-from app.memory.manager import MemoryManager
 
 from .bm25 import BM25Retriever
 from .dense import DenseRetriever
 from .graph import GraphRetriever
 from .hybrid import HybridRetriever
 from .keyword import KeywordRetriever
-from .memory import MemoryRetriever
 from .metadata import MetadataRetriever
 from .multi_source import MultiSourceRetriever
 from .sparse import SparseRetriever
@@ -47,11 +45,19 @@ class RetrievalManager:
     def __init__(
         self,
         knowledge_system: Optional[KnowledgeSystem] = None,
-        memory_manager: Optional[MemoryManager] = None,
+        memory_manager: Optional[Any] = None,
     ) -> None:
 
         self.knowledge_system = knowledge_system or KnowledgeSystem()
-        self.memory_manager = memory_manager or MemoryManager()
+
+        # Personal memory is disabled until user-scoped storage exists.
+        # Reject injected global stores rather than silently accepting them.
+        if memory_manager is not None:
+            raise RuntimeError(
+                "External memory managers are disabled pending user isolation."
+            )
+
+        self.memory = None
 
         storage = self.knowledge_system.storage
         indexing = self.knowledge_system.indexing
@@ -84,10 +90,6 @@ class RetrievalManager:
 
         self.temporal = TemporalRetriever()
 
-        self.memory = MemoryRetriever(
-            memory_manager=self.memory_manager,
-        )
-
         self.multi_source = MultiSourceRetriever()
 
         self.hybrid = HybridRetriever(
@@ -119,13 +121,14 @@ class RetrievalManager:
 
         Pipeline
 
-        1. Memory
-        2. Hybrid
-        3. Graph
-        4. Merge
-        5. Metadata filter
-        6. Temporal rerank
-        7. Store interaction into memory
+        1. Hybrid retrieval (when enabled)
+        2. Graph retrieval (when enabled)
+        3. Merge
+        4. Metadata filter (when enabled)
+        5. Temporal rerank (when enabled)
+
+        Personal-memory retrieval and interaction storage are disabled
+        pending verified per-user memory isolation.
         """
 
         retrievals: Dict[str, List[Chunk]] = {}
@@ -136,17 +139,6 @@ class RetrievalManager:
         # Memory Retrieval
         # ---------------------------------------------------------
 
-        if use_memory:
-
-            tasks.append(
-                asyncio.create_task(
-                    self.memory.retrieve(
-                        query=query,
-                        top_k=top_k,
-                        memory_types=memory_types,
-                    )
-                )
-            )
 
         # ---------------------------------------------------------
         # Hybrid Retrieval
@@ -190,16 +182,15 @@ class RetrievalManager:
 
         index = 0
 
-        if use_memory:
-            retrievals["memory"] = results[index]
-            index += 1
-
+        # Personal-memory retrieval is intentionally disabled.
+        # Map only the sources that actually executed.
         if use_hybrid:
             retrievals["hybrid"] = results[index]
             index += 1
 
         if use_graph:
             retrievals["graph"] = results[index]
+            index += 1
 
         # ---------------------------------------------------------
         # Merge
@@ -235,12 +226,6 @@ class RetrievalManager:
         # Store successful retrieval in memory
         # ---------------------------------------------------------
 
-        if use_memory:
-
-            await self.memory.store_interaction(
-                query=query,
-                retrieved_chunks=merged,
-            )
 
         return merged
 
@@ -249,10 +234,10 @@ class RetrievalManager:
     # ============================================================
 
     async def clear_memory(self) -> None:
-        """
-        Clears every memory store.
-        """
-        await self.memory.clear()
+        """Prevent unscoped cross-user memory deletion."""
+        raise RuntimeError(
+            "Global memory clearing is disabled pending user isolation."
+        )
 
     # ============================================================
     # Health
@@ -262,7 +247,7 @@ class RetrievalManager:
 
         return {
             "knowledge_system": self.knowledge_system.initialized,
-            "memory_system": await self.memory.health(),
+            "memory_system": "disabled_pending_user_isolation",
             "vector_store": self.knowledge_system.storage.vector_store is not None,
             "document_store": self.knowledge_system.storage.document_store is not None,
             "graph_store": self.knowledge_system.storage.graph_store is not None,
@@ -274,5 +259,5 @@ class RetrievalManager:
     # ============================================================
 
     async def close(self) -> None:
-
-        await self.memory.close()
+        # Personal-memory retrieval is disabled pending owner isolation.
+        return None

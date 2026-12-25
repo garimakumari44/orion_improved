@@ -339,30 +339,24 @@ def test_intent_classifier():
 
 
 def test_retrieval_planner():
+    from types import SimpleNamespace
 
+    from app.adaptive_retrieval.planner.query_analyzer import QueryAnalyzer
+    from app.adaptive_retrieval.planner.retrieval_planner import RetrievalPlanner
 
-    planner=RetrievalPlanner()
+    query = "Explain RAG"
+    analysis = QueryAnalyzer().analyze(query)
 
-
-    class Complexity:
-
-        requires_search=False
-        requires_code=False
-        requires_multi_hop=False
-
-
-
-    plan=planner.create_plan(
-        query="Explain RAG",
-        intent="explanation",
-        complexity=Complexity()
+    plan = RetrievalPlanner().plan(
+        request=SimpleNamespace(query=query),
+        analysis=analysis,
     )
 
-
-    assert plan.mode.value=="vector"
-
-
-
+    assert plan is not None
+    assert plan.use_memory is False
+    assert plan.use_web is False
+    assert "memory" not in plan.retrievers
+    assert "web" not in plan.retrievers
 # ==========================================================
 # Query Model Test
 # ==========================================================

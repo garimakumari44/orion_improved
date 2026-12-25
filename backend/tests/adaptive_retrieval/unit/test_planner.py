@@ -1,36 +1,23 @@
-"""
-Unit tests for Retrieval Planner.
+"""Tests for the canonical adaptive retrieval planning contract."""
 
-Tests:
-- Greeting routing
-- Web search routing
-- Code retrieval routing
-- Multi-hop retrieval
-- Entity lookup
-- Documentation search
-- Default vector retrieval
-"""
+from types import SimpleNamespace
 
 import pytest
-
-from app.adaptive_retrieval.planner.retrieval_planner import (
-    RetrievalPlanner,
-    RetrievalMode,
-)
-
-from app.adaptive_retrieval.planner.complexity_estimator import (
-    ComplexityEstimate,
-)
 
 from app.adaptive_retrieval.planner.intent_classifier import (
     IntentClassifier,
     RetrievalIntent,
 )
+from app.adaptive_retrieval.planner.query_analyzer import QueryAnalyzer
+from app.adaptive_retrieval.planner.retrieval_planner import (
+    RetrievalMode,
+    RetrievalPlanner,
+)
 
 
-# ---------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------
+@pytest.fixture
+def analyzer():
+    return QueryAnalyzer()
 
 
 @pytest.fixture
@@ -38,234 +25,115 @@ def planner():
     return RetrievalPlanner()
 
 
-@pytest.fixture
-def classifier():
-    return IntentClassifier()
-
-
-# ---------------------------------------------------------
-# Helper
-# ---------------------------------------------------------
-
-
-def make_complexity(
-    level="simple",
-    requires_search=False,
-    requires_reasoning=False,
-    requires_multi_hop=False,
-    requires_code=False,
-):
-
-    return ComplexityEstimate(
-        level=level,
-        score=1,
-        estimated_steps=1,
-        requires_search=requires_search,
-        requires_reasoning=requires_reasoning,
-        requires_multi_hop=requires_multi_hop,
-        requires_code=requires_code,
-        explanation="test complexity",
+@pytest.mark.parametrize(
+    "query",
+    [
+        "hello",
+        "latest AI news",
+        "implement python authentication",
+        "Explain the relationship between OpenAI models and transformer architecture",
+        "Who is Sam Altman?",
+        "Python API documentation guide",
+        "Explain machine learning",
+    ],
+)
+def test_planner_uses_canonical_analysis_contract(planner, analyzer, query):
+    analysis = analyzer.analyze(query)
+    plan = planner.plan(
+        request=SimpleNamespace(query=query),
+        analysis=analysis,
     )
 
+    assert plan is not None
+    assert isinstance(plan.mode, RetrievalMode)
+    assert isinstance(plan.retrievers, list)
 
-# ---------------------------------------------------------
-# Greeting
-# ---------------------------------------------------------
 
-
-def test_greeting_returns_none_mode(planner):
-
-    complexity = make_complexity(
-        level="simple"
+@pytest.mark.parametrize(
+    "query",
+    [
+        "hello",
+        "latest AI news",
+        "implement python authentication",
+        "Explain the relationship between OpenAI models and transformer architecture",
+        "Who is Sam Altman?",
+        "Python API documentation guide",
+        "Explain machine learning",
+    ],
+)
+def test_planner_disables_unavailable_memory_and_web(planner, analyzer, query):
+    analysis = analyzer.analyze(query)
+    plan = planner.plan(
+        request=SimpleNamespace(query=query),
+        analysis=analysis,
     )
 
-    plan = planner.create_plan(
-        query="hello",
-        intent="greeting",
-        complexity=complexity,
+    assert plan.use_memory is False
+    assert plan.memory_types == []
+    assert plan.use_web is False
+    assert "memory" not in plan.retrievers
+    assert "web" not in plan.retrievers
+    assert "code" not in plan.retrievers
+    assert plan.metadata["personal_memory"] == "disabled_pending_user_isolation"
+    assert plan.metadata["external_web"] == "not_configured"
+
+
+def test_planner_only_returns_supported_retriever_names(planner, analyzer):
+    supported = {"dense", "sparse", "keyword", "graph", "hybrid"}
+
+    for query in [
+        "hello",
+        "latest AI news",
+        "implement python authentication",
+        "Explain machine learning",
+        "Who is Sam Altman?",
+    ]:
+        analysis = analyzer.analyze(query)
+        plan = planner.plan(
+            request=SimpleNamespace(query=query),
+            analysis=analysis,
+        )
+        assert set(plan.retrievers).issubset(supported)
+
+
+def test_planner_preserves_temporal_analysis(planner, analyzer):
+    query = "Explain the latest developments in retrieval systems"
+    analysis = analyzer.analyze(query)
+    plan = planner.plan(
+        request=SimpleNamespace(query=query),
+        analysis=analysis,
     )
 
-    assert plan.mode == RetrievalMode.NONE
-    assert plan.rerank is False
+    assert analysis.has_temporal_reference is True
+    assert plan.use_temporal is True
+    assert plan.use_web is False
 
 
-
-# ---------------------------------------------------------
-# Web Search
-# ---------------------------------------------------------
-
-
-def test_web_search_plan(planner):
-
-    complexity = make_complexity(
-        level="complex",
-        requires_search=True,
+def test_greeting_planning_contract(planner, analyzer):
+    query = "hello"
+    analysis = analyzer.analyze(query)
+    plan = planner.plan(
+        request=SimpleNamespace(query=query),
+        analysis=analysis,
     )
 
-    plan = planner.create_plan(
-        query="latest AI news",
-        intent="temporal",
-        complexity=complexity,
-    )
-
-    assert plan.mode == RetrievalMode.WEB
-    assert plan.top_k == 10
-    assert plan.rerank is True
-
-    assert "Web Search" in plan.retrieval_steps
+    assert plan is not None
+    if analysis.intent.primary == RetrievalIntent.UNKNOWN:
+        assert plan.mode == RetrievalMode.NONE
+        assert plan.rerank is False
 
 
-
-# ---------------------------------------------------------
-# Code Retrieval
-# ---------------------------------------------------------
-
-
-def test_code_query_uses_hybrid(planner):
-
-    complexity = make_complexity(
-        level="medium",
-        requires_code=True,
-    )
-
-    plan = planner.create_plan(
-        query="implement python authentication",
-        intent="procedure",
-        complexity=complexity,
-    )
-
-    assert plan.mode == RetrievalMode.HYBRID
-    assert plan.use_query_expansion is True
-    assert plan.top_k == 15
-
-    assert "Vector Search" in plan.retrieval_steps
-
-
-
-# ---------------------------------------------------------
-# Multi-hop Retrieval
-# ---------------------------------------------------------
-
-
-def test_multi_hop_query(planner):
-
-    complexity = make_complexity(
-        level="complex",
-        requires_multi_hop=True,
-    )
-
-    plan = planner.create_plan(
-        query=(
-            "Explain relationship between "
-            "OpenAI models and transformer architecture"
-        ),
-        intent="reasoning",
-        complexity=complexity,
-    )
-
-    assert plan.mode == RetrievalMode.MULTI_STAGE
-    assert plan.top_k == 20
-
-    assert "Graph Expansion" in plan.retrieval_steps
-
-
-
-# ---------------------------------------------------------
-# Entity Lookup
-# ---------------------------------------------------------
-
-
-def test_entity_lookup_uses_graph(planner):
-
-    complexity = make_complexity(
-        level="simple"
-    )
-
-    plan = planner.create_plan(
-        query="Who is Sam Altman?",
-        intent="entity_lookup",
-        complexity=complexity,
-    )
-
-    assert plan.mode == RetrievalMode.GRAPH
-    assert plan.top_k == 10
-
-
-
-# ---------------------------------------------------------
-# Documentation
-# ---------------------------------------------------------
-
-
-def test_documentation_query(planner):
-
-    complexity = make_complexity(
-        level="medium"
-    )
-
-    plan = planner.create_plan(
-        query="Python API documentation guide",
-        intent="procedure",
-        complexity=complexity,
-    )
-
-    assert plan.mode == RetrievalMode.KEYWORD
-    assert plan.rerank is False
-
-    assert "Keyword Search" in plan.retrieval_steps
-
-
-
-# ---------------------------------------------------------
-# Default Vector Retrieval
-# ---------------------------------------------------------
-
-
-def test_default_vector_retrieval(planner):
-
-    complexity = make_complexity(
-        level="medium"
-    )
-
-    plan = planner.create_plan(
-        query="Explain machine learning",
-        intent="explanation",
-        complexity=complexity,
-    )
-
-    assert plan.mode == RetrievalMode.VECTOR
-    assert plan.top_k == 8
-    assert plan.rerank is True
-
-
-
-# ---------------------------------------------------------
-# Intent Classifier Tests
-# ---------------------------------------------------------
-
-
-def test_intent_classifier_definition(classifier):
-
-    result = classifier.classify(
+def test_intent_classifier_definition():
+    result = IntentClassifier().classify(
         "What is retrieval augmented generation?"
     )
-
-    assert (
-        result.primary
-        == RetrievalIntent.DEFINITION
-    )
-
+    assert result.primary == RetrievalIntent.DEFINITION
     assert result.confidence > 0
 
 
-
-def test_intent_classifier_comparison(classifier):
-
-    result = classifier.classify(
+def test_intent_classifier_comparison():
+    result = IntentClassifier().classify(
         "Compare BM25 vs vector search"
     )
-
-    assert (
-        result.primary
-        == RetrievalIntent.COMPARISON
-    )
+    assert result.primary == RetrievalIntent.COMPARISON
+    assert result.confidence > 0

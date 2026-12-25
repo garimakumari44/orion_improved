@@ -11,6 +11,7 @@ from fastapi import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.dependencies import get_current_active_user
 from app.db.models.saved_artifact import SaveDestination
 from app.db.session import get_db
 from app.schemas.saved_artifact import (
@@ -40,12 +41,13 @@ router = APIRouter(
 )
 async def create_saved_artifact(
     payload: SavedArtifactCreate,
+    current_user = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
     service = SavedArtifactService(db)
 
     try:
-        artifact = await service.create(payload)
+        artifact = await service.create(payload, user_id=current_user.id)
 
     except ValueError as exc:
         raise HTTPException(
@@ -71,11 +73,13 @@ async def list_saved_artifacts(
     research_id: UUID | None = Query(
         default=None,
     ),
+    current_user = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
     service = SavedArtifactService(db)
 
     items, total = await service.list(
+        user_id=current_user.id,
         destination=destination,
         research_id=research_id,
     )
@@ -96,12 +100,14 @@ async def list_saved_artifacts(
 )
 async def get_saved_artifact(
     artifact_id: UUID,
+    current_user = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
     service = SavedArtifactService(db)
 
     artifact = await service.get(
-        artifact_id
+        artifact_id,
+        user_id=current_user.id,
     )
 
     if artifact is None:
@@ -123,12 +129,14 @@ async def get_saved_artifact(
 )
 async def delete_saved_artifact(
     artifact_id: UUID,
+    current_user = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ):
     service = SavedArtifactService(db)
 
     deleted = await service.delete(
-        artifact_id
+        artifact_id,
+        user_id=current_user.id,
     )
 
     if not deleted:

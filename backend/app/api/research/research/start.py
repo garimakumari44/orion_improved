@@ -190,7 +190,7 @@ async def start_research(
 
     try:
         response, execution_plan = (
-            await service.start_research(request)
+            await service.start_research(request, user_id=current_user.id)
         )
 
         research_id = response.research.id
@@ -243,6 +243,7 @@ async def start_research(
 )
 async def research_status(
     research_id: UUID,
+    current_user = Depends(get_current_active_user),
     service: ResearchService = Depends(
         get_research_service
     ),
@@ -260,7 +261,8 @@ async def research_status(
 
     try:
         result = await service.get_status(
-            research_id
+            research_id,
+            user_id=current_user.id,
         )
 
         if result is None:
@@ -305,6 +307,7 @@ async def research_status(
 )
 async def get_research_results(
     research_id: UUID,
+    current_user = Depends(get_current_active_user),
     service: ResearchService = Depends(
         get_research_service
     ),
@@ -322,7 +325,8 @@ async def get_research_results(
 
     try:
         results = await service.get_results(
-            research_id
+            research_id,
+            user_id=current_user.id,
         )
 
         if results is None:
@@ -374,6 +378,7 @@ async def get_research_results(
 )
 async def get_research(
     research_id: UUID,
+    current_user = Depends(get_current_active_user),
     service: ResearchService = Depends(
         get_research_service
     ),
@@ -391,7 +396,8 @@ async def get_research(
 
     try:
         research = await service.get_research(
-            research_id
+            research_id,
+            user_id=current_user.id,
         )
 
         if research is None:

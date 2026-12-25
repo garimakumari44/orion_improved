@@ -1,6 +1,7 @@
-﻿import pytest
+import pytest
 
 from app.agents.base.agent_context import AgentContext
+from app.agents.base.agent_result import AgentResult
 from app.agents.base.agent_services import AgentServices
 from app.agents.evidence.agent import EvidenceAgent
 
@@ -255,3 +256,244 @@ async def test_distinct_passages_from_same_url_are_preserved(
         sources[0]["content"],
         sources[1]["content"],
     }
+
+from app.agents.base.agent_result import AgentResult
+
+
+def test_collect_claims_merges_missing_financial_metadata(evidence_agent):
+    context = AgentContext()
+    context.add_result(AgentResult.success("financial", {
+        "claims": [{"text": "Current Price is 125.5"}],
+        "financial_metrics": {"current_price": 125.5},
+    }))
+
+    claims = evidence_agent._collect_claims(context)
+
+    matching = [
+        claim for claim in claims
+        if claim["text"] == "Current Price is 125.5"
+    ]
+
+    assert len(matching) == 1
+    assert matching[0]["metric"] == "current_price"
+    assert matching[0]["value"] == 125.5
+    assert matching[0]["source_agent"] == "financial"
+
+
+def test_collect_claims_records_conflicting_financial_metadata(evidence_agent):
+    context = AgentContext()
+    context.add_result(AgentResult.success("financial", {
+        "claims": [{
+            "text": "Current Price is 125.5",
+            "metric": "current_price",
+            "value": 100.0,
+        }],
+        "financial_metrics": {"current_price": 125.5},
+    }))
+
+    claims = evidence_agent._collect_claims(context)
+
+    matching = [
+        claim for claim in claims
+        if claim["text"] == "Current Price is 125.5"
+    ]
+
+    assert len(matching) == 1
+    assert matching[0]["value"] == 100.0
+    assert matching[0]["_claim_metadata_conflicts"]["value"] == [
+        100.0,
+        125.5,
+    ]
+
+
+def test_financial_metric_claim_preserves_ticker_and_retrieval_id(evidence_agent):
+    context = AgentContext()
+    context.add_result(AgentResult.success("financial", {
+        "ticker": "AAPL",
+        "retrieval_id": "snapshot-123",
+        "financial_metrics": {"current_price": 125.5},
+    }))
+
+    claims = evidence_agent._collect_claims(context)
+
+    matching = [
+        claim for claim in claims
+        if claim.get("metric") == "current_price"
+    ]
+
+    assert len(matching) == 1
+    assert matching[0]["ticker"] == "AAPL"
+    assert matching[0]["retrieval_id"] == "snapshot-123"
+
+
+def test_non_financial_metric_claim_does_not_receive_financial_provenance(
+    evidence_agent,
+):
+    context = AgentContext()
+    context.add_result(AgentResult.success("market", {
+        "ticker": "AAPL",
+        "retrieval_id": "snapshot-123",
+        "financial_metrics": {"current_price": 125.5},
+    }))
+
+    claims = evidence_agent._collect_claims(context)
+
+    matching = [
+        claim for claim in claims
+        if claim.get("metric") == "current_price"
+    ]
+
+    assert len(matching) == 1
+    assert "ticker" not in matching[0]
+    assert "retrieval_id" not in matching[0]
+
+def test_financial_metric_claim_derives_retrieval_id_from_observations(
+    evidence_agent,
+):
+    context = AgentContext()
+    context.add_result(AgentResult.success("financial", {
+        "ticker": "AAPL",
+        "financial_metrics": {"current_price": 125.5},
+        "financial_data": {
+            "financial_observations": [
+                {
+                    "metric": "current_price",
+                    "value": 125.5,
+                    "ticker": "AAPL",
+                    "retrieval_id": "snapshot-456",
+                    "unit": "USD",
+                    "operation": "overview",
+                },
+                {
+                    "metric": "market_cap",
+                    "value": 2_000_000_000_000,
+                    "ticker": "AAPL",
+                    "retrieval_id": "snapshot-456",
+                    "unit": "USD",
+                    "operation": "overview",
+                },
+            ],
+        },
+    }))
+
+    claims = evidence_agent._collect_claims(context)
+    matching = [
+        claim for claim in claims
+        if claim.get("metric") == "current_price"
+    ]
+
+    assert len(matching) == 1
+    assert matching[0]["ticker"] == "AAPL"
+    assert matching[0]["retrieval_id"] == "snapshot-456"
+
+def test_financial_metric_claim_rejects_conflicting_observation_snapshots(
+    evidence_agent,
+):
+    context = AgentContext()
+    context.add_result(AgentResult.success("financial", {
+        "ticker": "AAPL",
+        "financial_metrics": {"current_price": 125.5},
+        "financial_data": {
+            "financial_observations": [
+                {
+                    "metric": "current_price",
+                    "value": 125.5,
+                    "ticker": "AAPL",
+                    "retrieval_id": "snapshot-456",
+                },
+                {
+                    "metric": "market_cap",
+                    "value": 2_000_000_000_000,
+                    "ticker": "AAPL",
+                    "retrieval_id": "snapshot-789",
+                },
+            ],
+        },
+    }))
+
+    claims = evidence_agent._collect_claims(context)
+    matching = [
+        claim for claim in claims
+        if claim.get("metric") == "current_price"
+    ]
+
+    assert len(matching) == 1
+    assert matching[0]["ticker"] == "AAPL"
+    assert "retrieval_id" not in matching[0]
+
+def test_financial_metric_claim_reads_top_level_observations(evidence_agent):
+    context = AgentContext()
+    context.add_result(AgentResult.success("financial", {
+        "ticker": "NVDA",
+        "financial_metrics": {"current_price": 141.83},
+        "financial_observations": [{
+            "metric": "current_price",
+            "value": 141.83,
+            "ticker": "NVDA",
+            "provider": "yahoo_finance",
+            "source_id": "yahoo_finance:NVDA:overview:snapshot-123",
+            "source_url": "https://finance.yahoo.com/quote/NVDA/",
+            "retrieval_id": "snapshot-123",
+            "unit": "USD",
+        }],
+    }))
+
+    claims = evidence_agent._collect_claims(context)
+    claim = next(item for item in claims if item.get("metric") == "current_price")
+
+    assert claim["ticker"] == "NVDA"
+    assert claim["retrieval_id"] == "snapshot-123"
+    assert claim["source_id"] == "yahoo_finance:NVDA:overview:snapshot-123"
+    assert claim["source_url"] == "https://finance.yahoo.com/quote/NVDA/"
+    assert claim["provider"] == "yahoo_finance"
+
+
+def test_collect_sources_reads_top_level_financial_source_records(evidence_agent):
+    context = AgentContext()
+    context.add_result(AgentResult.success("financial", {
+        "ticker": "NVDA",
+        "source_records": [{
+            "source_id": "yahoo_finance:NVDA:overview:snapshot-123",
+            "provider": "yahoo_finance",
+            "ticker": "NVDA",
+            "retrieval_id": "snapshot-123",
+            "url": "https://finance.yahoo.com/quote/NVDA/",
+            "retrieved_at": "2026-12-25T02:45:37+00:00",
+        }],
+    }))
+
+    sources = evidence_agent._collect_sources(context)
+
+    assert len(sources) == 1
+    assert sources[0]["source_id"] == "yahoo_finance:NVDA:overview:snapshot-123"
+    assert sources[0]["url"] == "https://finance.yahoo.com/quote/NVDA/"
+    assert sources[0]["retrieval_id"] == "snapshot-123"
+
+@pytest.mark.asyncio
+async def test_financial_source_record_without_passage_is_not_evidence(
+    evidence_agent,
+):
+    claim = {
+        "text": "Current Price is 141.83",
+        "metric": "current_price",
+        "value": 141.83,
+        "ticker": "NVDA",
+        "source_id": "yahoo_finance:NVDA:overview:snapshot-123",
+        "retrieval_id": "snapshot-123",
+    }
+
+    source_record = {
+        "source_id": "yahoo_finance:NVDA:overview:snapshot-123",
+        "provider": "yahoo_finance",
+        "ticker": "NVDA",
+        "retrieval_id": "snapshot-123",
+        "url": "https://finance.yahoo.com/quote/NVDA/",
+    }
+
+    matched = await evidence_agent._match_claims(
+        claims=[claim],
+        sources=[source_record],
+        existing_evidence=[],
+    )
+
+    assert matched == []

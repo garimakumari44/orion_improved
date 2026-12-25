@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.dependencies import get_current_active_user
 from app.db.models.saved_artifact import SaveDestination
 from app.db.session import get_db
 from app.schemas.saved_artifact import (
@@ -30,6 +31,7 @@ async def list_library(
     research_id: UUID | None = Query(
         default=None,
     ),
+    current_user = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> SavedArtifactListResponse:
     """
@@ -41,6 +43,7 @@ async def list_library(
     service = SavedArtifactService(db)
 
     items, total = await service.list(
+        user_id=current_user.id,
         destination=SaveDestination.LIBRARY,
         research_id=research_id,
     )
@@ -57,6 +60,7 @@ async def list_library(
 )
 async def get_library_item(
     artifact_id: UUID,
+    current_user = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> SavedArtifactResponse:
     """
@@ -67,7 +71,10 @@ async def get_library_item(
 
     service = SavedArtifactService(db)
 
-    artifact = await service.get(artifact_id)
+    artifact = await service.get(
+        artifact_id,
+        user_id=current_user.id,
+    )
 
     if artifact is None:
         raise HTTPException(
@@ -90,6 +97,7 @@ async def get_library_item(
 )
 async def delete_library_item(
     artifact_id: UUID,
+    current_user = Depends(get_current_active_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     """
@@ -101,7 +109,10 @@ async def delete_library_item(
 
     service = SavedArtifactService(db)
 
-    artifact = await service.get(artifact_id)
+    artifact = await service.get(
+        artifact_id,
+        user_id=current_user.id,
+    )
 
     if artifact is None:
         raise HTTPException(
@@ -115,7 +126,10 @@ async def delete_library_item(
             detail="Library item not found",
         )
 
-    deleted = await service.delete(artifact_id)
+    deleted = await service.delete(
+        artifact_id,
+        user_id=current_user.id,
+    )
 
     if not deleted:
         raise HTTPException(

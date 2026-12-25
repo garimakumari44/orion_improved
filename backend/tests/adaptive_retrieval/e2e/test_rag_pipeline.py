@@ -16,6 +16,7 @@ from app.adaptive_retrieval.compression.contextual import (
     ContextualCompressor,
 )
 from app.adaptive_retrieval.context.builder import ContextBuilder
+from app.knowledge_system.types import RetrievalRequest
 
 
 # -------------------------------------------------------------------
@@ -75,19 +76,18 @@ async def test_rag_pipeline():
 
     planner = RetrievalPlanner()
 
-    complexity = MagicMock()
+    request = RetrievalRequest(query=rewritten.rewritten_query)
 
-    complexity.requires_search = False
-    complexity.requires_code = False
-    complexity.requires_multi_hop = False
-
-    plan = planner.create_plan(
-        query=rewritten.rewritten_query,
-        intent=analysis.intent.primary.value,
-        complexity=complexity,
+    plan = planner.plan(
+        request=request,
+        analysis=analysis,
     )
 
     assert plan.mode is not None
+    assert plan.use_memory is False
+    assert plan.memory_types == []
+    assert plan.use_web is False
+    assert not {"memory", "web", "code"}.intersection(plan.retrievers)
 
     # -------------------------------------------------------
     # Retrieval (mock)

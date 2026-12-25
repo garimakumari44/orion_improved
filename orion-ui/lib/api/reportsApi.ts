@@ -1,3 +1,4 @@
+import { authenticatedFetch } from "./client";
 import type {
   SavedReport,
   ReportsListResponse,
@@ -181,7 +182,7 @@ async function request<T>(
   let response: Response;
 
   try {
-    response = await fetch(url, {
+    response = await authenticatedFetch(url, {
       ...options,
       cache: "no-store",
       headers: {
@@ -208,7 +209,7 @@ async function request<T>(
 
     throw new Error(
       `Unable to reach the Orion backend at ${url}. ` +
-        "Make sure FastAPI is running on port 8000.",
+        "Check NEXT_PUBLIC_API_URL and make sure the FastAPI backend is running.",
     );
   }
 

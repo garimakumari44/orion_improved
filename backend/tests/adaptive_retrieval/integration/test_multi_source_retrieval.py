@@ -1,4 +1,9 @@
-from unittest.mock import patch
+﻿from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.adaptive_retrieval.retrievers.manager import RetrievalManager
 
 
 class DummyChunk:
@@ -7,213 +12,126 @@ class DummyChunk:
         self.text = f"chunk {idx}"
 
 
-@patch("app.adaptive_retrieval.manager.retriever_manager.MultiSourceRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.MemoryRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.TemporalRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.MetadataRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.GraphRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.HybridRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.BM25Retriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.KeywordRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.SparseRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.DenseRetriever")
-def test_basic_pipeline(
-    mock_dense,
-    mock_sparse,
-    mock_keyword,
-    mock_bm25,
-    mock_hybrid,
-    mock_graph,
-    mock_metadata,
-    mock_temporal,
-    mock_memory,
-    mock_multi_source,
-):
-    chunk = DummyChunk(1)
+def make_manager():
+    manager = RetrievalManager.__new__(RetrievalManager)
 
-    memory = mock_memory.return_value
-    hybrid = mock_hybrid.return_value
-    merger = mock_multi_source.return_value
+    manager.memory = None
+    manager.hybrid = SimpleNamespace(
+        retrieve=AsyncMock(return_value=[DummyChunk(1), DummyChunk(2)])
+    )
+    manager.graph = SimpleNamespace(
+        retrieve=AsyncMock(return_value=[DummyChunk(3)])
+    )
+    manager.multi_source = SimpleNamespace(
+        merge=MagicMock(side_effect=lambda results: [
+            chunk
+            for source_chunks in results.values()
+            for chunk in source_chunks
+        ])
+    )
+    manager.metadata = SimpleNamespace(
+        retrieve=MagicMock(side_effect=lambda chunks, filters=None: chunks)
+    )
+    manager.temporal = SimpleNamespace(
+        retrieve_latest=MagicMock(side_effect=lambda chunks, limit: chunks[:limit])
+    )
 
-    memory.retrieve.return_value = None
-    hybrid.retrieve.return_value = [chunk]
-    merger.merge.return_value = [chunk]
+    return manager
 
-    from app.adaptive_retrieval.retrievers.manager import RetrievalManager
 
-    manager = RetrievalManager()
+@pytest.mark.asyncio
+async def test_basic_pipeline_uses_hybrid_and_merges_results():
+    manager = make_manager()
 
-    result = manager.retrieve("python", top_k=5)
+    result = await manager.retrieve("python", top_k=5)
 
-    memory.retrieve.assert_called_once_with("python")
-
-    hybrid.retrieve.assert_called_once_with(
-        "python",
+    manager.hybrid.retrieve.assert_awaited_once_with(
+        query="python",
         top_k=5,
     )
+    manager.graph.retrieve.assert_not_awaited()
+    manager.multi_source.merge.assert_called_once()
 
-    merger.merge.assert_called_once()
-
-    memory.add.assert_called_once_with(
-        "python",
-        [chunk],
-    )
-
-    assert result == [chunk]
+    assert len(result) == 2
+    assert result[0].text == "chunk 1"
 
 
-@patch("app.adaptive_retrieval.manager.retriever_manager.MultiSourceRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.MemoryRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.TemporalRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.MetadataRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.GraphRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.HybridRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.BM25Retriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.KeywordRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.SparseRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.DenseRetriever")
-def test_optional_retrievers(
-    mock_dense,
-    mock_sparse,
-    mock_keyword,
-    mock_bm25,
-    mock_hybrid,
-    mock_graph,
-    mock_metadata,
-    mock_temporal,
-    mock_memory,
-    mock_multi_source,
-):
-    chunk = DummyChunk(2)
+@pytest.mark.asyncio
+async def test_optional_graph_metadata_and_temporal_retrievers():
+    manager = make_manager()
+    filters = {"document_type": "research"}
 
-    mock_memory.return_value.retrieve.return_value = None
-
-    mock_hybrid.return_value.retrieve.return_value = [chunk]
-    mock_graph.return_value.retrieve.return_value = [chunk]
-    mock_metadata.return_value.retrieve.return_value = [chunk]
-    mock_temporal.return_value.retrieve.return_value = [chunk]
-
-    mock_multi_source.return_value.merge.return_value = [chunk]
-
-    from app.adaptive_retrieval.retrievers.manager  import RetrievalManager
-
-    manager = RetrievalManager()
-
-    manager.retrieve(
-        "ai",
+    result = await manager.retrieve(
+        "artificial intelligence",
         use_graph=True,
         use_metadata=True,
         use_temporal=True,
-    )
-
-    mock_graph.return_value.retrieve.assert_called_once()
-    mock_metadata.return_value.retrieve.assert_called_once()
-    mock_temporal.return_value.retrieve.assert_called_once()
-
-
-@patch("app.adaptive_retrieval.manager.retriever_manager.MultiSourceRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.MemoryRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.TemporalRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.MetadataRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.GraphRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.HybridRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.BM25Retriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.KeywordRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.SparseRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.DenseRetriever")
-def test_memory_hit(
-    mock_dense,
-    mock_sparse,
-    mock_keyword,
-    mock_bm25,
-    mock_hybrid,
-    mock_graph,
-    mock_metadata,
-    mock_temporal,
-    mock_memory,
-    mock_multi_source,
-):
-    chunk = DummyChunk(3)
-
-    mock_memory.return_value.retrieve.return_value = [chunk]
-    mock_hybrid.return_value.retrieve.return_value = [chunk]
-    mock_multi_source.return_value.merge.return_value = [chunk]
-
-    from app.adaptive_retrieval.retrievers.manager import RetrievalManager
-
-    manager = RetrievalManager()
-
-    manager.retrieve("cached")
-
-    mock_memory.return_value.retrieve.assert_called_once()
-
-
-@patch("app.adaptive_retrieval.manager.retriever_manager.MultiSourceRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.MemoryRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.TemporalRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.MetadataRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.GraphRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.HybridRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.BM25Retriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.KeywordRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.SparseRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.DenseRetriever")
-def test_top_k(
-    mock_dense,
-    mock_sparse,
-    mock_keyword,
-    mock_bm25,
-    mock_hybrid,
-    mock_graph,
-    mock_metadata,
-    mock_temporal,
-    mock_memory,
-    mock_multi_source,
-):
-    docs = [DummyChunk(i) for i in range(20)]
-
-    mock_memory.return_value.retrieve.return_value = None
-    mock_hybrid.return_value.retrieve.return_value = docs
-    mock_multi_source.return_value.merge.return_value = docs
-
-    from app.adaptive_retrieval.retrievers.manager import RetrievalManager
-
-    manager = RetrievalManager()
-
-    result = manager.retrieve(
-        "llm",
+        filters=filters,
         top_k=5,
     )
+
+    manager.hybrid.retrieve.assert_awaited_once()
+    manager.graph.retrieve.assert_awaited_once_with(
+        query="artificial intelligence",
+        top_k=5,
+        filters=filters,
+    )
+    manager.metadata.retrieve.assert_called_once_with(
+        result,
+        filters=filters,
+    )
+    manager.temporal.retrieve_latest.assert_called_once_with(
+        result,
+        limit=5,
+    )
+
+    assert len(result) == 3
+
+
+@pytest.mark.asyncio
+async def test_top_k_limits_merged_results():
+    manager = make_manager()
+
+    manager.hybrid.retrieve.return_value = [
+        DummyChunk(i) for i in range(20)
+    ]
+
+    result = await manager.retrieve("llm", top_k=5)
 
     assert len(result) == 5
 
 
-@patch("app.adaptive_retrieval.manager.retriever_manager.MemoryRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.MultiSourceRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.TemporalRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.MetadataRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.GraphRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.HybridRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.BM25Retriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.KeywordRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.SparseRetriever")
-@patch("app.adaptive_retrieval.manager.retriever_manager.DenseRetriever")
-def test_clear_memory(
-    mock_dense,
-    mock_sparse,
-    mock_keyword,
-    mock_bm25,
-    mock_hybrid,
-    mock_graph,
-    mock_metadata,
-    mock_temporal,
-    mock_multi_source,
-    mock_memory,
-):
-    from app.adaptive_retrieval.retrievers.manager import RetrievalManager
+@pytest.mark.asyncio
+async def test_memory_remains_disabled_even_when_requested():
+    manager = make_manager()
 
-    manager = RetrievalManager()
+    result = await manager.retrieve(
+        "private user query",
+        use_memory=True,
+    )
 
-    manager.clear_memory()
+    assert manager.memory is None
+    assert len(result) == 2
+    assert not hasattr(manager.memory, "retrieve") if manager.memory else True
 
-    mock_memory.return_value.clear.assert_called_once()
+
+def test_global_memory_manager_injection_is_rejected():
+    with pytest.raises(
+        RuntimeError,
+        match="External memory managers are disabled",
+    ):
+        RetrievalManager(
+            knowledge_system=object(),
+            memory_manager=object(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_unscoped_memory_clear_is_rejected():
+    manager = make_manager()
+
+    with pytest.raises(
+        RuntimeError,
+        match="Global memory clearing is disabled",
+    ):
+        await manager.clear_memory()

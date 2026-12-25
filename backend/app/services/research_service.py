@@ -816,9 +816,10 @@ class ResearchService:
     # Start Research 
     # ============================================================ 
  
-    async def start_research( 
-        self, 
-        request: ResearchStartRequest, 
+    async def start_research(
+        self,
+        request: ResearchStartRequest,
+        user_id: int,
     ) -> tuple[ 
         ResearchStartResponse, 
         ExecutionPlan, 
@@ -828,6 +829,9 @@ class ResearchService:
             raise ValueError( 
                 "ResearchStartRequest is required." 
             ) 
+
+        if user_id is None or not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("A valid user_id is required.")
  
         planning_request = self.parser.parse( 
             request.query 
@@ -1014,7 +1018,8 @@ class ResearchService:
             or "Research Project" 
         ) 
  
-        research = Research( 
+        research = Research(
+            user_id=user_id,
             title=title, 
             query=request.query, 
             intent=intent, 
@@ -1105,9 +1110,23 @@ class ResearchService:
             ) 
             return 
  
+        # The persisted database owner is authoritative for background execution.
+        # Historical ownerless records must not execute under an arbitrary user.
+        research_owner_id = research.user_id
+
+
         execution_context: AgentContext | None = None 
  
         try: 
+            if (
+                isinstance(research_owner_id, bool)
+                or not isinstance(research_owner_id, int)
+                or research_owner_id <= 0
+            ):
+                raise RuntimeError(
+                    "Research record has no valid owner; execution is blocked."
+                )
+
  
             research.status = "running" 
  
@@ -1273,6 +1292,7 @@ class ResearchService:
  
             execution_context = AgentContext( 
                 research_id=research.id, 
+                user_id=research_owner_id,
                 query=research.query, 
                 user_query=research.query, 
                 intent=research.intent, 
@@ -1285,6 +1305,7 @@ class ResearchService:
                 company_repository=self.company_repository, 
                 metadata={ 
                     **research_metadata, 
+                    "user_id": research_owner_id,
                     "company_id": company_id, 
                     "company": company_name, 
                     "ticker": ticker, 
@@ -1296,6 +1317,7 @@ class ResearchService:
  
             self._validate_agent_context( 
                 execution_context, 
+                expected_user_id=research_owner_id,
                 expected_company_id=company_id, 
                 expected_company=company_name, 
                 expected_ticker=ticker, 
@@ -1891,6 +1913,7 @@ class ResearchService:
     def _validate_agent_context( 
         context: AgentContext, 
         *, 
+        expected_user_id: int,
         expected_company_id: int | None, 
         expected_company: str, 
         expected_ticker: str | None, 
@@ -1903,6 +1926,25 @@ class ResearchService:
                 "AgentContext was not created." 
             ) 
  
+        if (
+            isinstance(expected_user_id, bool)
+            or not isinstance(expected_user_id, int)
+            or expected_user_id <= 0
+        ):
+            raise RuntimeError(
+                "A valid persisted research owner is required."
+            )
+
+        if context.user_id != expected_user_id:
+            raise RuntimeError(
+                "AgentContext user_id propagation failed."
+            )
+
+        if (context.metadata or {}).get('user_id') != expected_user_id:
+            raise RuntimeError(
+                "AgentContext metadata user_id mismatch."
+            )
+
         if context.services is None: 
             raise RuntimeError( 
                 "AgentContext.services is required." 
@@ -2945,6 +2987,75 @@ class ResearchService:
                     } 
                 ) 
  
+        canonical_statement_status = financials.get(
+            "statement_status"
+        )
+
+        if (
+            isinstance(canonical_statement_status, dict)
+            and canonical_statement_status
+        ):
+            enriched_sections = []
+
+            for section in report_sections:
+                if (
+                    not isinstance(section, dict)
+                    or section.get("id") != "financial-analysis"
+                ):
+                    enriched_sections.append(section)
+                    continue
+
+                section = dict(section)
+                content = section.get("content")
+                metadata_section = section.get("metadata")
+
+                content = (
+                    dict(content)
+                    if isinstance(content, dict)
+                    else None
+                )
+                metadata_section = (
+                    dict(metadata_section)
+                    if isinstance(metadata_section, dict)
+                    else {}
+                )
+
+                existing_content_status = (
+                    content.get("statement_status")
+                    if content is not None
+                    else None
+                )
+                existing_metadata_status = (
+                    metadata_section.get("statement_status")
+                )
+
+                effective_status = (
+                    existing_content_status
+                    if isinstance(existing_content_status, dict)
+                    else (
+                        existing_metadata_status
+                        if isinstance(existing_metadata_status, dict)
+                        else canonical_statement_status
+                    )
+                )
+
+                if content is not None:
+                    content.setdefault(
+                        "statement_status",
+                        effective_status,
+                    )
+                    section["content"] = content
+
+                metadata_section.setdefault(
+                    "statement_status",
+                    effective_status,
+                )
+                section["metadata"] = metadata_section
+
+                enriched_sections.append(section)
+
+            report_sections = enriched_sections
+
         raw_report = { 
             **raw_report, 
             "summary": summary or "", 
@@ -3338,9 +3449,10 @@ class ResearchService:
     # Get Research 
     # ============================================================ 
  
-    async def get_research( 
-        self, 
-        research_id: UUID, 
+    async def get_research(
+        self,
+        research_id: UUID,
+        user_id: int,
     ) -> Research | None: 
  
         if research_id is None: 
@@ -3353,16 +3465,18 @@ class ResearchService:
                 f"Invalid research_id: {research_id!r}" 
             ) 
  
-        return await self.repository.get_by_id( 
-            research_id 
+        return await self.repository.get_by_id_for_user(
+            research_id,
+            user_id,
         ) 
         # ============================================================ 
         # Status 
         # ============================================================ 
  
-    async def get_status( 
-        self, 
-        research_id: UUID, 
+    async def get_status(
+        self,
+        research_id: UUID,
+        user_id: int,
     ) -> ResearchStatusResponse | None: 
  
         if research_id is None: 
@@ -3375,8 +3489,9 @@ class ResearchService:
                 f"Invalid research_id: {research_id!r}" 
             ) 
  
-        research = await self.repository.get_by_id( 
-            research_id 
+        research = await self.repository.get_by_id_for_user(
+            research_id,
+            user_id,
         ) 
  
         if research is None: 
@@ -3482,9 +3597,10 @@ class ResearchService:
         # Results 
         # ============================================================ 
  
-    async def get_results( 
-        self, 
-        research_id: UUID, 
+    async def get_results(
+        self,
+        research_id: UUID,
+        user_id: int,
     ) -> ResearchResultResponse | None: 
         """ 
         Load persisted ResearchResult. 
@@ -3510,10 +3626,11 @@ class ResearchService:
 
         normalized_research_id = research_id
 
-        research = ( 
-            await self.repository.get_by_id( 
-                normalized_research_id 
-            ) 
+        research = (
+            await self.repository.get_by_id_for_user(
+                normalized_research_id,
+                user_id,
+            )
         ) 
  
         if research is None: 

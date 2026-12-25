@@ -478,7 +478,12 @@ class CompanyRepository:
 
             company = candidates[0]
 
-            self._merge_into_model(
+            if self._has_upsert_identity_conflict(company, clean):
+                raise ValueError(
+                    "Conflicting company identity; refusing unsafe upsert."
+                )
+
+            self._merge_upsert_into_model(
                 company,
                 clean,
             )
@@ -673,6 +678,78 @@ class CompanyRepository:
     # =========================================================
 
     @staticmethod
+    def _has_upsert_identity_conflict(
+        company: Company,
+        incoming: dict[str, Any],
+    ) -> bool:
+        strong_identifiers = ("cik", "lei", "figi", "isin")
+
+        shared_strong_identity = False
+
+        for field in strong_identifiers:
+            existing = CompanyRepository._normalize_identifier(
+                field, getattr(company, field, None)
+            )
+            received = CompanyRepository._normalize_identifier(
+                field, incoming.get(field)
+            )
+
+            if existing and received:
+                if existing.casefold() != received.casefold():
+                    return True
+                shared_strong_identity = True
+
+        existing_ticker = CompanyRepository._normalize_identifier(
+            "ticker", getattr(company, "ticker", None)
+        )
+        incoming_ticker = CompanyRepository._normalize_identifier(
+            "ticker", incoming.get("ticker")
+        )
+        existing_exchange = CompanyRepository._normalize_identifier(
+            "exchange", getattr(company, "exchange", None)
+        )
+        incoming_exchange = CompanyRepository._normalize_identifier(
+            "exchange", incoming.get("exchange")
+        )
+
+        listing_conflict = (
+            bool(existing_ticker and incoming_ticker and
+                 existing_ticker.casefold() != incoming_ticker.casefold())
+            or
+            bool(existing_exchange and incoming_exchange and
+                 existing_exchange.casefold() != incoming_exchange.casefold())
+        )
+
+        return listing_conflict and not shared_strong_identity
+
+    @staticmethod
+    def _merge_upsert_into_model(
+        company: Company,
+        incoming: dict[str, Any],
+    ) -> None:
+        identity_fields = {
+            "ticker", "exchange", "cik", "lei", "figi", "isin"
+        }
+
+        for field, value in incoming.items():
+            if not CompanyRepository._has_value(value):
+                continue
+
+            if field == "id":
+                continue
+
+            if field in identity_fields:
+                existing = getattr(company, field, None)
+                if CompanyRepository._has_value(existing):
+                    if (
+                        CompanyRepository._normalize_identifier(field, existing).casefold()
+                        != CompanyRepository._normalize_identifier(field, value).casefold()
+                    ):
+                        continue
+
+            setattr(company, field, value)
+
+    @staticmethod
     def _merge_into_model(
         company: Company,
         incoming: dict[str, Any],
@@ -750,9 +827,10 @@ class CompanyRepository:
         value: Any,
     ) -> str:
 
-        value = str(
-            value
-        ).strip()
+        if value is None:
+            return ""
+
+        value = str(value).strip()
 
         if field in {
             "lei",
